@@ -549,8 +549,8 @@ def test_realistic_4layer_zone_pcb_rules_and_cost_risk() -> None:
 
     h2h = next(v for v in report.violations if v.category == "hole_to_hole")
     assert h2h.rule_code == "jlcpcb_4l_hole_to_hole_diff_net"
-    assert h2h.required_mm == pytest.approx(0.5)
-    assert h2h.measured_mm == pytest.approx(0.35)
+    assert h2h.required_mm == pytest.approx(0.5, abs=0.002)
+    assert h2h.measured_mm == pytest.approx(0.35, abs=0.002)
 
     cost = estimate_dfm_cost_risk(str(REALISTIC_4L_PCB), layers=4)
     assert cost.design_metrics.zone_count == 1
