@@ -19,7 +19,7 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 from hw_dfm_mcp.engine.drc_parser import parse_drc_report
-from hw_dfm_mcp.engine.kicad_runner import find_kicad_cli, get_kicad_version
+from hw_dfm_mcp.engine.kicad_runner import find_kicad_cli, get_kicad_version, supports_cli_flag
 from hw_dfm_mcp.engine.sexpr import (
     dumps_sexpr,
     inspect_pcb,
@@ -534,9 +534,10 @@ def test_realistic_4layer_zone_pcb_rules_and_cost_risk() -> None:
     assert report.summary.WARNING >= 1
     assert report.summary.COST_SURCHARGE >= 1
 
-    # Internal In1.Cu GND zone was refilled automatically -> zero unconnected nets
+    # Internal In1.Cu GND zone is auto-refilled when kicad-cli supports --refill-zones (KiCad 10+)
     cats = {v.category for v in report.violations}
-    assert "unconnected_net" not in cats
+    if supports_cli_flag(find_kicad_cli(), ("pcb", "drc"), "--refill-zones"):
+        assert "unconnected_net" not in cats
     assert {
         "hole_clearance",
         "hole_to_hole",

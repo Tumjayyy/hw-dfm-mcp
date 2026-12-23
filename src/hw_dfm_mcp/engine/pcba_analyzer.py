@@ -14,6 +14,7 @@ from hw_dfm_mcp.engine.kicad_runner import (
     KiCadExecutionError,
     find_kicad_cli,
     get_kicad_version,
+    supports_cli_flag,
 )
 from hw_dfm_mcp.engine.sexpr import ComponentRecord, extract_components, inspect_pcb
 from hw_dfm_mcp.schemas import BOMLineItem, DFMSummary, PCBAFinding, PCBAReport
@@ -74,9 +75,10 @@ def _export_cpl_via_kicad(
             "csv",
             "--units",
             "mm",
-            "--exclude-dnp",
-            str(work_pcb),
         ]
+        if supports_cli_flag(cli_path, ("pcb", "export", "pos"), "--exclude-dnp"):
+            cmd.append("--exclude-dnp")
+        cmd.append(str(work_pcb))
         proc = subprocess.run(
             cmd,
             cwd=str(tmp_dir),

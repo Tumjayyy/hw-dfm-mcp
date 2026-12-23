@@ -13,6 +13,7 @@ from hw_dfm_mcp.engine.kicad_runner import (
     KiCadExecutionError,
     find_kicad_cli,
     run_kicad_drc,
+    supports_cli_flag,
 )
 from hw_dfm_mcp.engine.sexpr import inspect_pcb
 from hw_dfm_mcp.pricing.rules_estimator import get_profile_spec
@@ -140,7 +141,9 @@ def export_fab_package(
             "--precision",
             "6",
         ]
-        if refill_zones:
+        if refill_zones and supports_cli_flag(
+            cli_path, ("pcb", "export", "gerbers"), "--check-zones"
+        ):
             gerber_cmd.append("--check-zones")
         gerber_cmd.append(str(work_pcb))
 

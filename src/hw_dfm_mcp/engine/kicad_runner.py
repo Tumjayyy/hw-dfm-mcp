@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,26 @@ def get_kicad_version(kicad_cli: str | Path | None = None, timeout_s: float = 30
     return non_empty[-1] if non_empty else "unknown"
 
 
+@lru_cache(maxsize=32)
+def supports_cli_flag(
+    cli_path: str | Path,
+    subcommands: tuple[str, ...],
+    flag: str,
+) -> bool:
+    """Detect whether the installed kicad-cli version supports a given optional CLI flag."""
+    with tempfile.TemporaryDirectory(prefix="hw_dfm_help_") as tmp_dir:
+        proc = subprocess.run(
+            [str(cli_path), *subcommands, "--help"],
+            cwd=tmp_dir,
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+            check=False,
+        )
+    combined = f"{proc.stdout}\n{proc.stderr}"
+    return flag in combined
+
+
 def run_kicad_drc(
     pcb_path: str | Path,
     factory_profile: str = "jlcpcb_4layer",
@@ -175,7 +196,7 @@ def run_kicad_drc(
             "--severity-all",
             "--all-track-errors",
         ]
-        if refill_zones:
+        if refill_zones and supports_cli_flag(cli_path, ("pcb", "drc"), "--refill-zones"):
             cmd.append("--refill-zones")
         cmd.extend(["--output", str(report_json), str(work_pcb)])
 
