@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+dist/
+build/
+*.egg-info/
+KiCad/
+tests/real_world_corpus/
+.DS_Store
+Thumbs.db

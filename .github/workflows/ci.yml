@@ -1,0 +1,68 @@
+name: Hardware DFM CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  dfm-engine-tests:
+    name: Headless KiCad DFM & MCP Suite
+    runs-on: ubuntu-latest
+    container:
+      image: kicad/kicad:9.0
+      options: --user root
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Verify kicad-cli
+        run: |
+          kicad-cli --version
+          kicad-cli pcb drc --help
+
+      - name: Sync Python dependencies
+        run: uv sync --frozen --python 3.12
+
+      - name: Run unit, real kicad-cli, stdio, Streamable HTTP, and self-healing tests
+        run: uv run --no-sync pytest -v
+
+      - name: Run live self-healing & fab export demo script
+        run: uv run --no-sync python scripts/demo_self_healing.py
+
+      - name: Build distribution wheel and verify bundled rules
+        run: |
+          uv build --wheel
+          uv run --no-sync python -c "import zipfile; from pathlib import Path; whl = sorted(Path('dist').glob('*.whl'))[-1]; names = set(zipfile.ZipFile(whl).namelist()); expected = {f'hw_dfm_mcp/rules/{p}.kicad_dru' for p in ('jlcpcb_2layer', 'jlcpcb_4layer', 'jlcpcb_6layer', 'pcbway_2layer', 'pcbway_4layer', 'oshpark_2layer', 'oshpark_4layer')}; assert expected.issubset(names), f'Missing rules: {expected - names}'; print('Wheel OK:', whl.name)"
+
+  docker-smoke-test:
+    name: Cloud Container Build & /health Smoke Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t hw-dfm-mcp:ci .
+
+      - name: Verify Streamable HTTP container /health endpoint
+        run: |
+          docker run -d --rm --name hw-dfm-ci -p 8000:8000 hw-dfm-mcp:ci
+          trap "docker logs hw-dfm-ci || true; docker stop hw-dfm-ci || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then
+              echo ""
+              echo "Container /health OK!"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Container failed health check"
+          exit 1

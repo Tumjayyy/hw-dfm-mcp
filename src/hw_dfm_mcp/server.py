@@ -1,0 +1,267 @@
+"""MCP Server entry point for the Agent-Native Hardware DFM Compiler.
+
+Supports local `stdio` transport (default) and cloud-ready `streamable-http` transport.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+from typing import Any, Literal
+
+try:
+    from mcp.server.mcpserver import MCPServer as _BaseMCPServer
+except ImportError:  # pragma: no cover - mcp 1.x compatibility fallback
+    from mcp.server.fastmcp import FastMCP as _BaseMCPServer  # type: ignore[assignment,no-redef]
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+
+from hw_dfm_mcp import __version__
+from hw_dfm_mcp.engine.drc_parser import parse_drc_report
+from hw_dfm_mcp.engine.fab_exporter import export_fab_package as _export_fab_package
+from hw_dfm_mcp.engine.kicad_runner import get_kicad_version, run_kicad_drc
+from hw_dfm_mcp.engine.pcba_analyzer import analyze_pcba_assembly as _analyze_pcba_assembly
+from hw_dfm_mcp.mechanical.cad_analyzer import (
+    validate_mechanical_dfm as _validate_mechanical_dfm,
+)
+from hw_dfm_mcp.pricing.rules_estimator import (
+    FACTORY_PROFILES,
+    estimate_cost_risk,
+    get_factory_capabilities_model,
+)
+from hw_dfm_mcp.schemas import (
+    CostRiskEstimate,
+    DFMReport,
+    FabPackageResult,
+    FactoryCapabilities,
+    MechanicalDFMReport,
+    PCBAReport,
+)
+
+
+mcp = _BaseMCPServer(
+    name="hw-dfm-mcp",
+    instructions=(
+        "Headless Hardware DFM Compiler for KiCad (.kicad_pcb) designs. "
+        "Validate PCBs against real factory manufacturing capabilities (JLCPCB 2-layer, 4-layer, and 6-layer+) "
+        "and receive structured JSON violations with physical coordinates and explicit fix instructions."
+    ),
+)
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health_check(_request: Request) -> JSONResponse:
+    """Liveness/readiness endpoint for cloud Streamable HTTP container deployments."""
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "service": "hw-dfm-mcp",
+        "version": __version__,
+        "available_profiles": sorted(FACTORY_PROFILES),
+    }
+    try:
+        payload["kicad_version"] = get_kicad_version()
+    except Exception as exc:  # pragma: no cover - degraded health reporting
+        payload["status"] = "degraded"
+        payload["kicad_error"] = str(exc)
+        return JSONResponse(payload, status_code=503)
+    return JSONResponse(payload, status_code=200)
+
+
+@mcp.tool(structured_output=True)
+def validate_pcb_dfm(
+    pcb_path: str,
+    factory_profile: str = "jlcpcb_4layer",
+    refill_zones: bool = True,
+    max_violations: int = 100,
+    include_warnings: bool = True,
+) -> DFMReport:
+    """Run headless KiCad DRC with injected factory rules and return actionable DFM violations.
+
+    Non-destructively copies the input .kicad_pcb into an isolated temporary workspace,
+    injects the selected factory .kicad_dru capability ruleset, executes `kicad-cli pcb drc`,
+    and returns a strict Pydantic-validated JSON report with BLOCKER, WARNING, and COST_SURCHARGE
+    findings and explicit physical fix instructions.
+
+    Args:
+        pcb_path: Absolute or relative path to the KiCad `.kicad_pcb` board file.
+        factory_profile: Target factory capability profile (`jlcpcb_2layer`, `jlcpcb_4layer`, or `jlcpcb_6layer`).
+        refill_zones: Refill copper pour zones before running DRC (default True).
+        max_violations: Maximum violations returned in `violations` (0 = unlimited; default 100).
+            BLOCKERs are always prioritized first; `summary` and `category_breakdown` always report full totals.
+        include_warnings: Include non-blocking WARNING findings in `violations` (default True).
+    """
+    run_result = run_kicad_drc(
+        pcb_path=pcb_path,
+        factory_profile=factory_profile,
+        refill_zones=refill_zones,
+    )
+    return parse_drc_report(
+        run_result.raw_report,
+        pcb_path=run_result.pcb_path,
+        factory_profile=factory_profile,
+        kicad_version=run_result.kicad_version,
+        max_violations=max_violations,
+        include_warnings=include_warnings,
+    )
+
+
+@mcp.tool(structured_output=True)
+def get_factory_capabilities(
+    factory_profile: str = "jlcpcb_4layer",
+) -> FactoryCapabilities:
+    """Return standard manufacturing capability limits and surcharge thresholds for a factory profile.
+
+    Args:
+        factory_profile: Target factory capability profile (`jlcpcb_2layer`, `jlcpcb_4layer`, or `jlcpcb_6layer`).
+    """
+    return get_factory_capabilities_model(factory_profile=factory_profile)
+
+
+@mcp.tool(structured_output=True)
+def estimate_dfm_cost_risk(
+    pcb_path: str,
+    layers: int = 4,
+    factory_profile: str | None = None,
+) -> CostRiskEstimate:
+    """Inspect a .kicad_pcb file and estimate manufacturing cost tier and surcharge triggers.
+
+    Evaluates board dimensions (>100x100mm), board thickness, minimum track/arc widths,
+    via drill/diameter sizes, through-hole pad drills, blind/micro vias, annular ring widths,
+    and copper layer count against public JLCPCB, PCBWay, or OSH Park thresholds.
+
+    Args:
+        pcb_path: Absolute or relative path to the KiCad `.kicad_pcb` board file.
+        layers: Intended fabrication copper layer count (default 4).
+        factory_profile: Optional explicit factory profile (e.g., `jlcpcb_4layer`, `pcbway_4layer`, `oshpark_4layer`).
+    """
+    return estimate_cost_risk(
+        pcb_path=pcb_path,
+        layers=layers,
+        factory_profile=factory_profile,
+    )
+
+
+@mcp.tool(structured_output=True)
+def analyze_pcba_assembly(
+    pcb_path: str,
+    output_dir: str | None = None,
+) -> PCBAReport:
+    """Run PCBA (SMT/THT assembly) DFM checks and optionally export BOM + Pick-and-Place CPL CSVs.
+
+    Checks for duplicate designators, double-sided SMT reflow surcharges, fine-pitch/BGA
+    packages, 0201/01005 passives, missing fiducials, edge-clearance risks, and missing LCSC/MPN
+    part numbers. When `output_dir` is provided, generates JLCPCB-compatible `*_bom.csv` and
+    `*_cpl.csv` (via `kicad-cli pcb export pos`).
+
+    Args:
+        pcb_path: Absolute or relative path to the KiCad `.kicad_pcb` board file.
+        output_dir: Optional directory to write `*_bom.csv` and `*_cpl.csv` assembly files.
+    """
+    return _analyze_pcba_assembly(pcb_path=pcb_path, output_dir=output_dir)
+
+
+@mcp.tool(structured_output=True)
+def validate_mechanical_dfm(
+    model_path: str,
+    process_profile: str = "cnc_aluminum_6061",
+    pcb_path: str | None = None,
+) -> MechanicalDFMReport:
+    """Validate an STL or STEP mechanical enclosure/part for CNC or 3D-printing DFM & PCB fit.
+
+    Checks watertight manifold integrity, local wall thickness (raycasting), unmachinable
+    sharp 3-axis CNC internal vertical corners, minimum fillet/hole radii (STEP B-Rep),
+    3D-print overhang ratios, machine envelope limits, and optional physical clearance
+    against a `.kicad_pcb` board outline.
+
+    Args:
+        model_path: Path to an `.stl` (binary/ASCII) or `.step`/`.stp` 3D CAD file.
+        process_profile: Target process (`cnc_aluminum_6061`, `cnc_abs_delrin`, `sla_resin`, `fdm_3dprint`).
+        pcb_path: Optional `.kicad_pcb` path to verify PCB-to-enclosure physical fit & clearance.
+    """
+    return _validate_mechanical_dfm(
+        model_path=model_path,
+        process_profile=process_profile,
+        pcb_path=pcb_path,
+    )
+
+
+@mcp.tool(structured_output=True)
+def export_fab_package(
+    pcb_path: str,
+    output_dir: str,
+    factory_profile: str = "jlcpcb_4layer",
+    require_dfm_pass: bool = True,
+    refill_zones: bool = True,
+) -> FabPackageResult:
+    """Export factory-ready Gerber + Excellon Drill ZIP package, gated by headless DFM validation.
+
+    When `require_dfm_pass` is True (default), blocks export and returns `status="BLOCKED_BY_DFM"`
+    if any BLOCKER violations exist against `factory_profile`. When passing, runs `kicad-cli`
+    to plot all copper/mask/silk/paste/Edge.Cuts Gerbers and Excellon PTH/NPTH drill files,
+    verifies layer completeness, and packages them into a fab-ready `.zip` archive.
+
+    Args:
+        pcb_path: Absolute or relative path to the KiCad `.kicad_pcb` board file.
+        output_dir: Target directory where `gerbers/` and `<board>_<profile>_fab.zip` are written.
+        factory_profile: Target factory capability profile (`jlcpcb_2layer`, `jlcpcb_4layer`, or `jlcpcb_6layer`).
+        require_dfm_pass: Require 0 DFM BLOCKERs before exporting fabrication files (default True).
+        refill_zones: Refill copper pour zones before DRC and Gerber plotting (default True).
+    """
+    return _export_fab_package(
+        pcb_path=pcb_path,
+        output_dir=output_dir,
+        factory_profile=factory_profile,
+        require_dfm_pass=require_dfm_pass,
+        refill_zones=refill_zones,
+    )
+
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="hw-dfm-mcp",
+        description="Agent-Native Hardware CI/CD & DFM Compiler MCP Server",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=("stdio", "streamable-http"),
+        default=os.environ.get("HW_DFM_MCP_TRANSPORT", "stdio"),
+        help="MCP transport protocol (default: stdio).",
+    )
+    parser.add_argument(
+        "--host",
+        default=os.environ.get("HW_DFM_MCP_HOST", "127.0.0.1"),
+        help="Bind host for streamable-http transport (default: 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("HW_DFM_MCP_PORT", "8000")),
+        help="Bind port for streamable-http transport (default: 8000).",
+    )
+    parser.add_argument(
+        "--path",
+        default=os.environ.get("HW_DFM_MCP_PATH", "/mcp"),
+        help="HTTP endpoint path for streamable-http transport (default: /mcp).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    """CLI entry point launching the MCP server over stdio or Streamable HTTP."""
+    args = _parse_args(argv)
+    transport: Literal["stdio", "streamable-http"] = args.transport
+    if transport == "streamable-http":
+        mcp.run(
+            transport="streamable-http",
+            host=args.host,
+            port=args.port,
+            streamable_http_path=args.path,
+            stateless_http=True,
+        )
+    else:
+        mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

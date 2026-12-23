@@ -1,0 +1,63 @@
+(version 1)
+
+# PCBWay Standard 4-Layer FR4 (1oz outer / 0.5oz inner) Manufacturing Limits
+# Reference: PCBWay public 4-layer capabilities (4/4 mil hard limit, 6/6 mil zero-surcharge)
+
+(rule "pcbway_4l_min_track_width"
+	(severity error)
+	(constraint track_width (min 0.10mm))
+)
+
+(rule "pcbway_4l_min_clearance"
+	(severity error)
+	(constraint clearance (min 0.10mm))
+)
+
+(rule "pcbway_4l_min_via_drill"
+	(severity error)
+	(condition "A.Type == 'Via'")
+	(constraint hole_size (min 0.20mm))
+)
+
+(rule "pcbway_4l_min_pad_drill"
+	(severity error)
+	(condition "A.Type == 'Pad'")
+	(constraint hole_size (min 0.30mm))
+)
+
+(rule "pcbway_4l_min_via_diameter"
+	(severity error)
+	(constraint via_diameter (min 0.45mm))
+)
+
+(rule "pcbway_4l_min_annular_ring"
+	(severity error)
+	(constraint annular_width (min 0.10mm))
+)
+
+(rule "pcbway_4l_copper_to_edge"
+	(severity error)
+	(constraint edge_clearance (min 0.30mm))
+)
+
+(rule "pcbway_4l_hole_to_copper"
+	(severity error)
+	(constraint hole_clearance (min 0.25mm))
+)
+
+(rule "pcbway_4l_hole_to_hole_same_net"
+	(severity error)
+	(condition "A.Net == B.Net")
+	(constraint hole_to_hole (min 0.25mm))
+)
+
+(rule "pcbway_4l_hole_to_hole_diff_net"
+	(severity error)
+	(condition "A.Net != B.Net")
+	(constraint hole_to_hole (min 0.50mm))
+)
+
+(rule "pcbway_4l_silk_clearance"
+	(severity warning)
+	(constraint silk_clearance (min 0.15mm))
+)

@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "hw-dfm-mcp": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--project",
+        "d:\\newera\\hw-dfm-mcp",
+        "--no-sync",
+        "hw-dfm-mcp",
+        "--transport",
+        "stdio"
+      ],
+      "env": {
+        "KICAD_CLI_PATH": "C:\\Users\\19144\\AppData\\Local\\Programs\\KiCad\\10.0\\bin\\kicad-cli.exe"
+      }
+    }
+  }
+}

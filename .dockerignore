@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.git/
+.github/
+dist/
+build/
+*.egg-info/
+tests/
+scripts/
+KiCad/
