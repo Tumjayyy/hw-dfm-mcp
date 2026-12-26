@@ -36,6 +36,9 @@ jobs:
       - name: Run live self-healing & fab export demo script
         run: uv run --no-sync python scripts/demo_self_healing.py
 
+      - name: Run hw-dfm-ci PR Gate CLI smoke test
+        run: uv run --no-sync hw-dfm-ci tests/fixtures/valid_4layer.kicad_pcb --pcba --compare-fabs --markdown-out /tmp/dfm_report.md --fail-on-blocker
+
       - name: Build distribution wheel and verify bundled rules
         run: |
           uv build --wheel

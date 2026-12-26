@@ -1,6 +1,8 @@
-# hw-dfm-mcp — Agent-Native Hardware CI/CD & DFM Compiler (MVP)
+# hw-dfm-mcp — Agent-Native Hardware CI/CD & DFM Compiler
 
-A headless **Hardware DFM Compiler** exposed over **MCP (Model Context Protocol)** that validates KiCad (`.kicad_pcb`) designs against real factory manufacturing capabilities (JLCPCB 2-layer & 4-layer public specs) via `kicad-cli` and returns strict, machine-readable JSON reports with exact physical coordinates and concrete `fix_instruction`s.
+[![Hardware DFM CI](https://github.com/Tumjayyy/hw-dfm-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/Tumjayyy/hw-dfm-mcp/actions/workflows/ci.yml)
+
+A headless **Hardware DFM Compiler & CI/CD Platform** exposed over **MCP (Model Context Protocol)** and CLI (`hw-dfm-ci`) that validates KiCad (`.kicad_pcb`) designs, PCBA assemblies (BOM/CPL), and mechanical enclosures (`.stl`/`.step`) against real factory manufacturing capabilities (JLCPCB, PCBWay, OSH Park, CNC, SLA/FDM) and returns strict, machine-readable JSON reports with exact physical coordinates, concrete `fix_instruction`s, and non-destructive auto-repair.
 
 Built for automated **Design → Validate → Auto-Fix → Pass** loops across local AI coding agents (`stdio`) and cloud deployments (`streamable-http` + Docker).
 
@@ -33,6 +35,8 @@ Built for automated **Design → Validate → Auto-Fix → Pass** loops across l
 | Tool | Arguments | Output Model |
 | :--- | :--- | :--- |
 | `validate_pcb_dfm` | `pcb_path`, `factory_profile="jlcpcb_4layer"`, `refill_zones=True`, `max_violations=100`, `include_warnings=True` | `DFMReport` |
+| `auto_fix_pcb_dfm` | `pcb_path`, `factory_profile="jlcpcb_4layer"`, `output_path=None`, `fix_surcharges=False`, `dry_run=False`, `max_iterations=3` | `AutoFixResult` |
+| `compare_fab_options` | `pcb_path`, `profiles=None`, `refill_zones=True` | `FabComparisonReport` |
 | `get_factory_capabilities` | `factory_profile="jlcpcb_4layer"` | `FactoryCapabilities` |
 | `estimate_dfm_cost_risk` | `pcb_path`, `layers=4`, `factory_profile=None` | `CostRiskEstimate` |
 | `export_fab_package` | `pcb_path`, `output_dir`, `factory_profile="jlcpcb_4layer"`, `require_dfm_pass=True`, `refill_zones=True` | `FabPackageResult` |
@@ -51,6 +55,12 @@ Built for automated **Design → Validate → Auto-Fix → Pass** loops across l
 ```bash
 uv sync --python 3.12
 uv run --no-sync pytest -v
+```
+
+### Run Hardware CI/CD PR Gate CLI (`hw-dfm-ci`)
+```bash
+# Scan a PCB/CAD folder, compare fabs, run PCBA checks, and generate GitHub PR Markdown + JSON
+uv run --no-sync hw-dfm-ci tests/fixtures/valid_4layer.kicad_pcb --pcba --compare-fabs --markdown-out dfm_report.md --fail-on-blocker
 ```
 
 ### Run the Live Self-Healing & Fab Export Demo (over `stdio` MCP)

@@ -18,6 +18,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
+from hw_dfm_mcp.cli import main as ci_main
 from hw_dfm_mcp.engine.drc_parser import parse_drc_report
 from hw_dfm_mcp.engine.kicad_runner import find_kicad_cli, get_kicad_version, supports_cli_flag
 from hw_dfm_mcp.engine.sexpr import (
@@ -28,8 +29,10 @@ from hw_dfm_mcp.engine.sexpr import (
     separate_vias_in_pcb,
 )
 from hw_dfm_mcp.schemas import (
+    AutoFixResult,
     CostRiskEstimate,
     DFMReport,
+    FabComparisonReport,
     FabPackageResult,
     FactoryCapabilities,
     MechanicalDFMReport,
@@ -37,6 +40,8 @@ from hw_dfm_mcp.schemas import (
 )
 from hw_dfm_mcp.server import (
     analyze_pcba_assembly,
+    auto_fix_pcb_dfm,
+    compare_fab_options,
     estimate_dfm_cost_risk,
     export_fab_package,
     get_factory_capabilities,
@@ -275,6 +280,8 @@ def test_mcp_server_registers_and_executes_all_tools() -> None:
             "export_fab_package",
             "analyze_pcba_assembly",
             "validate_mechanical_dfm",
+            "compare_fab_options",
+            "auto_fix_pcb_dfm",
         }
 
         # Invoke get_factory_capabilities over MCP dispatcher
@@ -426,6 +433,8 @@ def test_live_stdio_mcp_subprocess_self_healing_loop(tmp_path: Path) -> None:
                     "export_fab_package",
                     "analyze_pcba_assembly",
                     "validate_mechanical_dfm",
+                    "compare_fab_options",
+                    "auto_fix_pcb_dfm",
                 }
 
                 # 1. Validate broken board over live stdio JSON-RPC
@@ -616,6 +625,8 @@ def test_live_streamable_http_mcp_and_health_endpoint() -> None:
                             "export_fab_package",
                             "analyze_pcba_assembly",
                             "validate_mechanical_dfm",
+                            "compare_fab_options",
+                            "auto_fix_pcb_dfm",
                         }
 
                         val_res = await session.call_tool(
@@ -957,4 +968,104 @@ def test_validate_mechanical_dfm_step_brep_fillet_radius() -> None:
     # Same STEP part passes FDM 3D printing (0.45mm >= 0.40mm min radius)
     fdm = validate_mechanical_dfm(str(SMALL_FILLET_STEP), process_profile="fdm_3dprint")
     assert fdm.status == "PASSED"
+
+
+def test_compare_fab_options_ranks_board_houses() -> None:
+    """Verify parallel multi-fab comparison ranks passing fabs by cost and flags stricter fabs."""
+    cmp_valid = compare_fab_options(str(VALID_4L_PCB))
+    assert isinstance(cmp_valid, FabComparisonReport)
+    assert cmp_valid.detected_copper_layers == 4
+    assert {o.factory_profile for o in cmp_valid.options} == {
+        "jlcpcb_4layer",
+        "pcbway_4layer",
+        "oshpark_4layer",
+    }
+    assert all(o.dfm_status == "PASSED" for o in cmp_valid.options)
+    assert cmp_valid.recommended_profile == "jlcpcb_4layer"
+
+    # surcharge_board has 0.095mm trace: passes JLCPCB 4L (0.09mm) but fails PCBWay (0.10mm) & OSH Park (0.127mm)
+    cmp_tight = compare_fab_options(str(SURCHARGE_PCB))
+    by_profile = {o.factory_profile: o for o in cmp_tight.options}
+    assert by_profile["jlcpcb_4layer"].dfm_status == "PASSED"
+    assert by_profile["pcbway_4layer"].dfm_status == "FAILED"
+    assert by_profile["oshpark_4layer"].dfm_status == "FAILED"
+    assert cmp_tight.recommended_profile == "jlcpcb_4layer"
+
+
+def test_auto_fix_pcb_dfm_dry_run_and_full_pass(tmp_path: Path) -> None:
+    """Verify non-destructive dry_run, full repair to PASSED, and PTH pad + thickness repair."""
+    working_bad = tmp_path / "broken_copy.kicad_pcb"
+    shutil.copy2(BROKEN_4L_PCB, working_bad)
+    orig_bytes = working_bad.read_bytes()
+
+    # 1. Dry run simulates repair without modifying disk
+    dry = auto_fix_pcb_dfm(str(working_bad), factory_profile="jlcpcb_4layer", dry_run=True)
+    assert isinstance(dry, AutoFixResult)
+    assert dry.status == "DRY_RUN_PLAN"
+    assert dry.output_pcb is None
+    assert dry.before_blockers >= 6
+    assert dry.after_blockers == 0
+    assert working_bad.read_bytes() == orig_bytes
+    assert not (tmp_path / "broken_copy_fixed.kicad_pcb").exists()
+
+    # 2. Real non-destructive repair writes `<stem>_fixed.kicad_pcb` and passes real DRC
+    fixed = auto_fix_pcb_dfm(str(working_bad), factory_profile="jlcpcb_4layer")
+    assert fixed.status == "FIXED_AND_PASSED"
+    assert fixed.after_status == "PASSED"
+    assert fixed.after_blockers == 0
+    assert fixed.output_pcb is not None
+    out_path = Path(fixed.output_pcb)
+    assert out_path.is_file() and out_path != working_bad
+    assert working_bad.read_bytes() == orig_bytes
+
+    # 3. Verify pad_drill + arc track + board thickness repair on realistic_mcu_4layer
+    working_real = tmp_path / "real_mcu.kicad_pcb"
+    shutil.copy2(REALISTIC_4L_PCB, working_real)
+    real_fix = auto_fix_pcb_dfm(
+        str(working_real),
+        factory_profile="jlcpcb_4layer",
+        fix_surcharges=True,
+    )
+    assert real_fix.after_blockers < real_fix.before_blockers
+    assert real_fix.after_surcharges == 0
+    assert any("PTH pad drill" in p for p in real_fix.patches_applied)
+    assert any("board thickness" in p for p in real_fix.patches_applied)
+
+
+def test_hw_dfm_ci_cli_markdown_and_json_gate(tmp_path: Path) -> None:
+    """Verify hw-dfm-ci scans PCB + STL enclosure, writes Markdown/JSON, and enforces PR gate."""
+    pass_dir = tmp_path / "passing_hw_repo"
+    pass_dir.mkdir()
+    shutil.copy2(VALID_4L_PCB, pass_dir / "board.kicad_pcb")
+    shutil.copy2(VALID_ENCLOSURE_STL, pass_dir / "enclosure.stl")
+
+    md_out = tmp_path / "pr_report.md"
+    json_out = tmp_path / "pr_report.json"
+
+    ci_main(
+        [
+            str(pass_dir),
+            "--pcba",
+            "--compare-fabs",
+            "--markdown-out",
+            str(md_out),
+            "--json-out",
+            str(json_out),
+            "--fail-on-blocker",
+        ]
+    )
+    assert md_out.is_file() and json_out.is_file()
+    md_text = md_out.read_text(encoding="utf-8")
+    assert "PASSED" in md_text
+    assert "board.kicad_pcb" in md_text
+    assert "enclosure.stl" in md_text
+    report_data = json.loads(json_out.read_text(encoding="utf-8"))
+    assert report_data["overall_status"] == "PASSED"
+    assert report_data["total_blockers"] == 0
+    assert report_data["mechanical_results"][0]["mechanical"]["pcb_fit_check"]["fits"] is True
+
+    # Failing board MUST exit with status 1 when --fail-on-blocker is set
+    with pytest.raises(SystemExit) as exc_info:
+        ci_main([str(BROKEN_4L_PCB), "--fail-on-blocker"])
+    assert exc_info.value.code == 1
 

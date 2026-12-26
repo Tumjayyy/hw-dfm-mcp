@@ -474,8 +474,10 @@ def patch_pcb_geometry(
     min_track_width_mm: float | None = None,
     min_via_drill_mm: float | None = None,
     min_via_size_mm: float | None = None,
+    min_pad_drill_mm: float | None = None,
     min_edge_clearance_mm: float | None = None,
     min_track_clearance_mm: float | None = None,
+    target_board_thickness_mm: float | None = None,
     output_path: str | Path | None = None,
 ) -> list[str]:
     """Deterministically patch common DFM violations in a .kicad_pcb S-expression.
@@ -625,6 +627,41 @@ def patch_pcb_geometry(
                         applied.append(
                             f"Separated parallel track on net {n2[1]} from y={y2a} to y={new_y:.3f}mm for clearance"
                         )
+
+    # 5. Through-hole pad drill & outer pad size fixes
+    if min_pad_drill_mm is not None:
+        for fp in [*find_children(root, "footprint"), *find_children(root, "module")]:
+            for pad in find_children(fp, "pad"):
+                d_node = find_first(pad, "drill")
+                if not d_node or len(d_node) < 2:
+                    continue
+                is_oval = str(d_node[1]) == "oval" and len(d_node) >= 3
+                idx = 2 if is_oval else 1
+                cur_d = _to_float(d_node[idx])
+                if cur_d is not None and 0 < cur_d < min_pad_drill_mm:
+                    d_node[idx] = _fmt(min_pad_drill_mm)
+                    applied.append(f"Increased PTH pad drill from {cur_d}mm to {min_pad_drill_mm}mm")
+                    s_node = find_first(pad, "size")
+                    if s_node and len(s_node) >= 3:
+                        sx, sy = _to_float(s_node[1]), _to_float(s_node[2])
+                        min_pad_sz = round(min_pad_drill_mm + 0.30, 3)
+                        if sx is not None and sx < min_pad_sz:
+                            s_node[1] = _fmt(min_pad_sz)
+                        if sy is not None and sy < min_pad_sz:
+                            s_node[2] = _fmt(min_pad_sz)
+
+    # 6. Standard board thickness normalization
+    if target_board_thickness_mm is not None:
+        gen_node = find_first(root, "general")
+        if gen_node:
+            t_node = find_first(gen_node, "thickness")
+            if t_node and len(t_node) >= 2:
+                cur_t = _to_float(t_node[1])
+                if cur_t is not None and abs(cur_t - target_board_thickness_mm) > 0.10:
+                    t_node[1] = _fmt(target_board_thickness_mm)
+                    applied.append(
+                        f"Normalized board thickness from {cur_t}mm to {target_board_thickness_mm}mm"
+                    )
 
     dst.write_text(dumps_sexpr(root) + "\n", encoding="utf-8")
     return applied

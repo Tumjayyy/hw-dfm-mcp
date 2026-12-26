@@ -293,3 +293,55 @@ class MechanicalDFMReport(BaseModel):
     violations: list[MechanicalViolation] = Field(default_factory=list)
     estimated_unit_price_usd: float | None = None
     notes: list[str] = Field(default_factory=list)
+
+
+class FabOptionSummary(BaseModel):
+    """Single factory profile evaluation inside a multi-fab comparison."""
+
+    factory_profile: str
+    manufacturer: str
+    display_name: str
+    dfm_status: ValidationStatus
+    blocker_count: int = Field(default=0, ge=0)
+    surcharge_count: int = Field(default=0, ge=0)
+    warning_count: int = Field(default=0, ge=0)
+    cost_risk_level: CostRiskLevel
+    estimated_total_usd: float = Field(default=0.0, ge=0.0)
+    pricing_basis: str
+    top_blockers: list[str] = Field(default_factory=list)
+
+
+class FabComparisonReport(BaseModel):
+    """Structured output contract for compare_fab_options."""
+
+    pcb_file: str
+    detected_copper_layers: int
+    board_dimensions_mm: BoardDimensionsMM
+    recommended_profile: str
+    recommendation_reason: str
+    options: list[FabOptionSummary] = Field(default_factory=list)
+
+
+class AutoFixResult(BaseModel):
+    """Structured output contract for auto_fix_pcb_dfm (non-destructive self-healing)."""
+
+    status: Literal[
+        "FIXED_AND_PASSED",
+        "PARTIALLY_FIXED",
+        "ALREADY_PASSED",
+        "DRY_RUN_PLAN",
+        "NO_AUTO_FIXABLE_VIOLATIONS",
+    ]
+    source_pcb: str
+    output_pcb: str | None = None
+    factory_profile: str
+    iterations_run: int = Field(default=0, ge=0)
+    before_status: ValidationStatus
+    after_status: ValidationStatus
+    before_blockers: int = Field(default=0, ge=0)
+    after_blockers: int = Field(default=0, ge=0)
+    before_surcharges: int = Field(default=0, ge=0)
+    after_surcharges: int = Field(default=0, ge=0)
+    patches_applied: list[str] = Field(default_factory=list)
+    remaining_blockers: list[DFMViolation] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)

@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hw-dfm-mcp"
-version = "0.1.0"
-description = "Agent-Native Hardware CI/CD & DFM Compiler MCP Server for KiCad PCBs"
+version = "0.2.0"
+description = "Agent-Native Hardware CI/CD & DFM Compiler MCP Server for KiCad PCBs, PCBA & Mechanical CAD"
 readme = "AGENTS.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
 
 [project.scripts]
 hw-dfm-mcp = "hw_dfm_mcp.server:main"
+hw-dfm-ci = "hw_dfm_mcp.cli:main"
 
 [dependency-groups]
 dev = [

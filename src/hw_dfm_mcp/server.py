@@ -18,6 +18,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from hw_dfm_mcp import __version__
+from hw_dfm_mcp.engine.auto_fixer import (
+    auto_fix_pcb_dfm as _auto_fix_pcb_dfm,
+    compare_fab_options as _compare_fab_options,
+)
 from hw_dfm_mcp.engine.drc_parser import parse_drc_report
 from hw_dfm_mcp.engine.fab_exporter import export_fab_package as _export_fab_package
 from hw_dfm_mcp.engine.kicad_runner import get_kicad_version, run_kicad_drc
@@ -31,8 +35,10 @@ from hw_dfm_mcp.pricing.rules_estimator import (
     get_factory_capabilities_model,
 )
 from hw_dfm_mcp.schemas import (
+    AutoFixResult,
     CostRiskEstimate,
     DFMReport,
+    FabComparisonReport,
     FabPackageResult,
     FactoryCapabilities,
     MechanicalDFMReport,
@@ -183,6 +189,65 @@ def validate_mechanical_dfm(
         model_path=model_path,
         process_profile=process_profile,
         pcb_path=pcb_path,
+    )
+
+
+@mcp.tool(structured_output=True)
+def compare_fab_options(
+    pcb_path: str,
+    profiles: list[str] | None = None,
+    refill_zones: bool = True,
+) -> FabComparisonReport:
+    """Compare real KiCad DRC results and estimated costs across multiple board houses in parallel.
+
+    Automatically evaluates matching-layer profiles (e.g., JLCPCB, PCBWay, OSH Park) unless
+    an explicit list of `profiles` is supplied, and ranks them by DFM pass status, blocker count,
+    and estimated prototype cost.
+
+    Args:
+        pcb_path: Path to the KiCad `.kicad_pcb` board file.
+        profiles: Optional list of factory profiles to compare (auto-selected by copper layer count if omitted).
+        refill_zones: Refill copper pour zones before DRC when supported by kicad-cli (default True).
+    """
+    return _compare_fab_options(
+        pcb_path=pcb_path,
+        profiles=profiles,
+        refill_zones=refill_zones,
+    )
+
+
+@mcp.tool(structured_output=True)
+def auto_fix_pcb_dfm(
+    pcb_path: str,
+    factory_profile: str = "jlcpcb_4layer",
+    output_path: str | None = None,
+    fix_surcharges: bool = False,
+    dry_run: bool = False,
+    max_iterations: int = 3,
+) -> AutoFixResult:
+    """Iteratively repair auto-fixable DFM violations in a copy-on-write .kicad_pcb file.
+
+    Non-destructively writes the repaired board to `<stem>_fixed.kicad_pcb` (unless `output_path`
+    is explicitly specified) and re-runs headless `kicad-cli` DRC to verify convergence. Fixes
+    track/arc widths, via drills/diameters/annular rings, PTH pad drills, track clearances,
+    copper-to-edge clearances, pairwise via hole-to-hole separation, and (with `fix_surcharges=True`)
+    fine-line/drill/thickness cost surcharges.
+
+    Args:
+        pcb_path: Path to the input `.kicad_pcb` board file.
+        factory_profile: Target factory capability profile (default `jlcpcb_4layer`).
+        output_path: Optional destination path for repaired PCB (defaults to `<stem>_fixed.kicad_pcb`).
+        fix_surcharges: Also repair COST_SURCHARGE margin issues (default False).
+        dry_run: Simulate patches and verify via kicad-cli in a temp directory without writing to disk.
+        max_iterations: Maximum repair-and-revalidate passes (1-5, default 3).
+    """
+    return _auto_fix_pcb_dfm(
+        pcb_path=pcb_path,
+        factory_profile=factory_profile,
+        output_path=output_path,
+        fix_surcharges=fix_surcharges,
+        dry_run=dry_run,
+        max_iterations=max_iterations,
     )
 
 
