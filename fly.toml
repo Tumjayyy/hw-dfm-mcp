@@ -1,0 +1,37 @@
+# One-command Fly.io cloud deployment for hw-dfm-mcp
+# Serves:
+#   - Interactive Hardware DFM Studio UI : https://<app>.fly.dev/
+#   - Streamable HTTP MCP endpoint       : https://<app>.fly.dev/mcp
+#   - Health probe                       : https://<app>.fly.dev/health
+#
+# Usage: fly launch --no-deploy && fly deploy
+
+app = "hw-dfm-mcp"
+primary_region = "sin"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  HW_DFM_MCP_TRANSPORT = "streamable-http"
+  HW_DFM_MCP_HOST = "0.0.0.0"
+  HW_DFM_MCP_PORT = "8000"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "10s"
+    grace_period = "15s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-2x"
+  memory = "1gb"

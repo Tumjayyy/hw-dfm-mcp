@@ -4,14 +4,52 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hw-dfm-mcp"
-version = "0.3.0"
-description = "Agent-Native Hardware CI/CD & DFM Compiler MCP Server for KiCad PCBs, PCBA & Mechanical CAD"
-readme = "AGENTS.md"
+version = "0.4.0"
+description = "Agent-Native Hardware CI/CD & DFM Compiler MCP Server for KiCad Schematics, PCBs, Signal Integrity, PCBA & Mechanical CAD"
+readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
+authors = [
+    { name = "Tumjayyy" },
+]
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "kicad",
+    "pcb",
+    "dfm",
+    "drc",
+    "erc",
+    "pcba",
+    "signal-integrity",
+    "jlcpcb",
+    "pcbway",
+    "oshpark",
+    "hardware-ci",
+    "eda",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+]
 dependencies = [
     "mcp>=1.9.0",
     "pydantic>=2.7.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Tumjayyy/hw-dfm-mcp"
+Repository = "https://github.com/Tumjayyy/hw-dfm-mcp"
+Issues = "https://github.com/Tumjayyy/hw-dfm-mcp/issues"
+Changelog = "https://github.com/Tumjayyy/hw-dfm-mcp/releases"
 
 [project.scripts]
 hw-dfm-mcp = "hw_dfm_mcp.server:main"

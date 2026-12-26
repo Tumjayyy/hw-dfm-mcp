@@ -20,6 +20,7 @@ from hw_dfm_mcp.engine.kicad_runner import run_kicad_drc
 from hw_dfm_mcp.engine.pcba_analyzer import analyze_pcba_assembly
 from hw_dfm_mcp.engine.sch_runner import validate_schematic_erc
 from hw_dfm_mcp.engine.sexpr import inspect_pcb
+from hw_dfm_mcp.engine.signal_integrity import validate_signal_integrity
 from hw_dfm_mcp.mechanical.cad_analyzer import validate_mechanical_dfm
 from hw_dfm_mcp.pricing.rules_estimator import estimate_cost_risk
 
@@ -124,6 +125,14 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
                     f"{pcba['extended_part_count']} Extended = +${pcba['estimated_extended_feeder_fee_usd']:.2f} feeder fee)"
                 )
                 lines.append("")
+            if "signal_integrity" in item:
+                si = item["signal_integrity"]
+                lines.append(
+                    f"**Signal Integrity (`{item['name']}`)**: `{si['status']}` — "
+                    f"{si['differential_pairs_found']} diff pair(s) on `{si['stackup_profile']}` "
+                    f"({si['summary']['BLOCKER']} blockers, {si['summary']['WARNING']} warnings)"
+                )
+                lines.append("")
 
     if payload.get("schematic_results"):
         lines.extend(
@@ -191,6 +200,7 @@ def run_ci_scan(
     mech_profile: str = "cnc_aluminum_6061",
     include_pcba: bool = False,
     include_compare_fabs: bool = False,
+    include_si: bool = False,
     include_warnings: bool = True,
 ) -> dict[str, Any]:
     target_path = Path(target).resolve()
@@ -241,6 +251,12 @@ def run_ci_scan(
         if include_compare_fabs:
             cmp = compare_fab_options(pcb)
             entry["fab_comparison"] = cmp.model_dump()
+
+        if include_si:
+            si = validate_signal_integrity(pcb, stackup_profile="auto", geometry=geo)
+            entry["signal_integrity"] = si.model_dump()
+            total_blockers += si.summary.BLOCKER
+            total_warnings += si.summary.WARNING
 
         pcb_results.append(entry)
 
@@ -301,6 +317,7 @@ def main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--pcba", action="store_true", help="Also run PCBA assembly DFM checks.")
     parser.add_argument("--compare-fabs", action="store_true", help="Also run parallel multi-fab comparison.")
+    parser.add_argument("--si", action="store_true", help="Also run high-speed differential pair Signal Integrity checks.")
     parser.add_argument("--markdown-out", default=None, help="Write GitHub-flavored Markdown report to this file.")
     parser.add_argument("--json-out", default=None, help="Write full machine-readable JSON report to this file.")
     parser.add_argument(
@@ -316,6 +333,7 @@ def main(argv: list[str] | None = None) -> None:
         mech_profile=args.mech_profile,
         include_pcba=args.pcba,
         include_compare_fabs=args.compare_fabs,
+        include_si=args.si,
     )
     md = render_markdown_report(payload)
     print(md)

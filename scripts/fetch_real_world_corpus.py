@@ -61,6 +61,16 @@ def main() -> int:
                 candidates.sort(key=lambda info: (info.filename.count("/"), -info.file_size))
                 chosen = candidates[0]
                 content = zf.read(chosen)
+                chosen_dir = chosen.filename.rsplit("/", 1)[0] if "/" in chosen.filename else ""
+                sibling_schs: list[tuple[str, bytes]] = []
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    parent = info.filename.rsplit("/", 1)[0] if "/" in info.filename else ""
+                    if parent == chosen_dir and (
+                        info.filename.endswith(".kicad_sch") or info.filename.endswith(".kicad_pro")
+                    ):
+                        sibling_schs.append((Path(info.filename).name, zf.read(info)))
 
             rel_in_repo = "/".join(chosen.filename.split("/")[1:])
             target_dir = OUT_DIR / slug
@@ -68,16 +78,30 @@ def main() -> int:
             pcb_dst = target_dir / Path(rel_in_repo).name
             pcb_dst.write_bytes(content)
 
+            root_sch_name: str | None = None
+            for fname, fbytes in sibling_schs:
+                (target_dir / fname).write_bytes(fbytes)
+                if fname == f"{pcb_dst.stem}.kicad_sch":
+                    root_sch_name = fname
+            if root_sch_name is None:
+                sch_only = sorted(fn for fn, _ in sibling_schs if fn.endswith(".kicad_sch"))
+                if sch_only:
+                    root_sch_name = sch_only[0]
+
             manifest.append(
                 {
                     "slug": slug,
                     "repo": repo,
                     "source_path": rel_in_repo,
                     "local_file": str(pcb_dst.relative_to(OUT_DIR)),
+                    "root_schematic": str((target_dir / root_sch_name).relative_to(OUT_DIR))
+                    if root_sch_name
+                    else None,
                     "size_bytes": len(content),
                 }
             )
-            print(f"[OK] {slug:20s} <- {repo} ({rel_in_repo}, {len(content)/1024:.1f} KB)")
+            sch_note = f" + {sum(1 for fn, _ in sibling_schs if fn.endswith('.kicad_sch'))} .kicad_sch" if sibling_schs else ""
+            print(f"[OK] {slug:20s} <- {repo} ({rel_in_repo}, {len(content)/1024:.1f} KB{sch_note})")
         except Exception as exc:
             print(f"[ERR] {repo}: {exc}")
 

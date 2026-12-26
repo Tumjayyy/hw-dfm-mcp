@@ -433,3 +433,58 @@ class ERCReport(BaseModel):
     violations: list[ERCViolation] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
+
+class DifferentialPairMetrics(BaseModel):
+    """Measured physical routing & estimated impedance metrics for one differential pair."""
+
+    pair_name: str = Field(..., description="Canonical differential pair identifier, e.g., 'USB_D'.")
+    protocol: str = Field(..., description="Inferred protocol class (e.g., 'USB_2_0', 'ETHERNET', 'HDMI_MIPI_LVDS', 'CAN_RS485', 'DIFF_PAIR_GENERIC').")
+    positive_net: str
+    negative_net: str
+    layers: list[str] = Field(default_factory=list)
+    pos_length_mm: float = Field(..., ge=0.0)
+    neg_length_mm: float = Field(..., ge=0.0)
+    skew_mm: float = Field(..., ge=0.0)
+    skew_ps: float = Field(..., ge=0.0)
+    max_allowed_skew_mm: float = Field(..., ge=0.0)
+    pos_via_count: int = Field(default=0, ge=0)
+    neg_via_count: int = Field(default=0, ge=0)
+    trace_width_mm: float | None = None
+    coupled_spacing_mm: float | None = None
+    coupled_ratio: float = Field(default=0.0, ge=0.0, le=1.0)
+    target_zdiff_ohm: float
+    estimated_z0_ohm: float | None = None
+    estimated_zdiff_ohm: float | None = None
+    impedance_error_pct: float | None = None
+    sharp_bend_count: int = Field(default=0, ge=0)
+
+
+class SIViolation(BaseModel):
+    """Actionable high-speed Signal Integrity violation with explicit physical fix instructions."""
+
+    id: str = Field(..., description="Stable violation ID, e.g., 'SI-001'.")
+    severity: Severity
+    category: str = Field(..., description="Normalized SI category (e.g., 'intra_pair_skew', 'impedance_mismatch', 'via_asymmetry').")
+    pair_or_net: str
+    measured: str
+    limit: str
+    issue: str
+    fix_instruction: str
+
+
+class SignalIntegrityReport(BaseModel):
+    """Structured Agent-First output contract for validate_signal_integrity."""
+
+    status: ValidationStatus = Field(..., description="PASSED when BLOCKER == 0, otherwise FAILED.")
+    pcb_file: str
+    stackup_profile: str
+    detected_copper_layers: int = Field(default=0, ge=0)
+    reference_dielectric_mm: float
+    dielectric_er: float
+    differential_pairs_found: int = Field(default=0, ge=0)
+    differential_pairs: list[DifferentialPairMetrics] = Field(default_factory=list)
+    summary: DFMSummary
+    violations: list[SIViolation] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+
+

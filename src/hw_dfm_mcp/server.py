@@ -15,9 +15,14 @@ except ImportError:  # pragma: no cover - mcp 1.x compatibility fallback
     from mcp.server.fastmcp import FastMCP as _BaseMCPServer  # type: ignore[assignment,no-redef]
 
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse
 
 from hw_dfm_mcp import __version__
+from hw_dfm_mcp.web_ui import (
+    handle_autofix_api,
+    handle_inspect_api,
+    render_studio_html,
+)
 from hw_dfm_mcp.engine.auto_fixer import (
     auto_fix_pcb_dfm as _auto_fix_pcb_dfm,
     compare_fab_options as _compare_fab_options,
@@ -27,6 +32,9 @@ from hw_dfm_mcp.engine.fab_exporter import export_fab_package as _export_fab_pac
 from hw_dfm_mcp.engine.kicad_runner import get_kicad_version, run_kicad_drc
 from hw_dfm_mcp.engine.pcba_analyzer import analyze_pcba_assembly as _analyze_pcba_assembly
 from hw_dfm_mcp.engine.sch_runner import validate_schematic_erc as _validate_schematic_erc
+from hw_dfm_mcp.engine.signal_integrity import (
+    validate_signal_integrity as _validate_signal_integrity,
+)
 from hw_dfm_mcp.engine.visual_renderer import render_pcb_violations as _render_pcb_violations
 from hw_dfm_mcp.mechanical.cad_analyzer import (
     validate_mechanical_dfm as _validate_mechanical_dfm,
@@ -46,6 +54,7 @@ from hw_dfm_mcp.schemas import (
     FactoryCapabilities,
     MechanicalDFMReport,
     PCBAReport,
+    SignalIntegrityReport,
     VisualRenderResult,
 )
 
@@ -76,6 +85,24 @@ async def health_check(_request: Request) -> JSONResponse:
         payload["kicad_error"] = str(exc)
         return JSONResponse(payload, status_code=503)
     return JSONResponse(payload, status_code=200)
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def web_studio(_request: Request) -> HTMLResponse:
+    """Interactive Hardware DFM Studio web UI (drag-and-drop PCB/Schematic + live SVG + Auto-Fix)."""
+    return render_studio_html()
+
+
+@mcp.custom_route("/api/inspect", methods=["POST"])
+async def api_inspect(request: Request) -> JSONResponse:
+    """JSON REST endpoint for headless PCB DFM / Schematic ERC / SVG overlay inspection."""
+    return await handle_inspect_api(request)
+
+
+@mcp.custom_route("/api/autofix", methods=["POST"])
+async def api_autofix(request: Request) -> JSONResponse:
+    """JSON REST endpoint for copy-on-write iterative PCB auto-fix + updated SVG preview."""
+    return await handle_autofix_api(request)
 
 
 @mcp.tool(structured_output=True)
@@ -344,6 +371,30 @@ def validate_schematic_erc(
         schematic_path=schematic_path,
         max_violations=max_violations,
         include_warnings=include_warnings,
+    )
+
+
+@mcp.tool(structured_output=True)
+def validate_signal_integrity(
+    pcb_path: str,
+    stackup_profile: str = "auto",
+) -> SignalIntegrityReport:
+    """Analyze high-speed differential pairs for length skew, impedance mismatch, via symmetry & sharp bends.
+
+    Automatically detects differential pairs (`_P/_N`, `_DP/_DM`, `+/-`, `CANH/CANL`, `TD/RD`),
+    computes exact routed lengths and timing skew (mm & ps), estimates microstrip single-ended (Z0)
+    and edge-coupled differential impedance (Zdiff) against real factory stackups (`jlcpcb_4layer_7628`,
+    `jlcpcb_4layer_3313`, `jlcpcb_6layer_3313`, `pcbway_4layer`, `oshpark_4layer`), and returns
+    binary-searched target trace widths and serpentine length-matching instructions.
+
+    Args:
+        pcb_path: Path to the KiCad `.kicad_pcb` board file.
+        stackup_profile: Factory dielectric stackup (`auto`, `jlcpcb_4layer_7628`, `jlcpcb_4layer_3313`,
+            `jlcpcb_6layer_3313`, `jlcpcb_2layer`, `pcbway_4layer`, or `oshpark_4layer`).
+    """
+    return _validate_signal_integrity(
+        pcb_path=pcb_path,
+        stackup_profile=stackup_profile,
     )
 
 

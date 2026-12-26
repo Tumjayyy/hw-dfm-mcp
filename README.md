@@ -26,17 +26,22 @@ Built for automated **Schematic ERC → PCB DFM → Visual Inspection → Auto-F
    - `export_fab_package` blocks release (`BLOCKED_BY_DFM`) until 0 BLOCKERs remain, then exports verified multi-layer Gerbers + PTH/NPTH Excellon drills into a fab-ready `.zip`.
 5. **PCBA Assembly DFM & JLCPCB Basic vs Extended Parts Fee Intelligence**
    - `analyze_pcba_assembly` classifies BOM lines into JLCPCB `BASIC` (`$0`) vs `EXTENDED` (`$3/unique part` feeder setup fee), recommends drop-in Basic `Cxxxx` LCSC replacements, checks double-sided SMT, BGA/fine-pitch, 0201 passives, fiducials, edge clearance, and exports JLCPCB-ready `*_bom.csv` + `*_cpl.csv`.
-6. **Mechanical / CNC / 3D-Print & PCB-Enclosure Interference DFM**
+6. **High-Speed Signal Integrity & Differential Pair Analyzer (`validate_signal_integrity`)**
+   - Automatically discovers USB, Ethernet (`TD`/`RD`/`MDI`), HDMI/MIPI/PCIe/LVDS, CAN/RS485, and `_P`/`_N` differential pairs directly from `.kicad_pcb` copper geometry; calculates exact length skew (`mm` & `ps`), microstrip $Z_0$ and edge-coupled $Z_{\text{diff}}$ against real factory stackups (`jlcpcb_4layer_7628`, `jlcpcb_4layer_3313`, `jlcpcb_6layer_3313`, `pcbway_4layer`, `oshpark_4layer`), via symmetry, coupling ratio, and sharp 90° bends — outputting binary-searched target widths and serpentine meander instructions.
+7. **Built-In Interactive Web DFM Studio (`GET /`) & Turnkey Cloud Deployment**
+   - Running `--transport streamable-http` (or the GHCR Docker container / `fly.toml`) serves an interactive browser dashboard at `/` alongside `/mcp` and `/health`: drag-and-drop `.kicad_pcb` or `.kicad_sch`, inspect zoomable annotated SVGs, review PCBA/SI/Multi-Fab reports, and trigger 1-click Auto-Fix + download of repaired `.kicad_pcb`.
+8. **Mechanical / CNC / 3D-Print & PCB-Enclosure Interference DFM**
    - `validate_mechanical_dfm` inspects binary/ASCII `.stl` meshes and ISO-10303-21 `.step` B-Rep models across `cnc_aluminum_6061`, `cnc_abs_delrin`, `sla_resin`, and `fdm_3dprint` (watertightness, raycast wall thickness, sharp 3-axis CNC internal vertical corners, fillet radii, overhang ratios, and physical clearance against a `.kicad_pcb`).
 
 ---
 
-## Exposed MCP Tools (10)
+## Exposed MCP Tools (11)
 
 | Tool | Arguments | Output Model |
 | :--- | :--- | :--- |
 | `validate_pcb_dfm` | `pcb_path`, `factory_profile="jlcpcb_4layer"`, `refill_zones=True`, `max_violations=100`, `include_warnings=True` | `DFMReport` |
 | `validate_schematic_erc` | `schematic_path`, `max_violations=100`, `include_warnings=True` | `ERCReport` |
+| `validate_signal_integrity` | `pcb_path`, `stackup_profile="auto"` | `SignalIntegrityReport` |
 | `render_pcb_violations` | `pcb_path`, `output_path`, `factory_profile="jlcpcb_4layer"`, `side="top"`, `refill_zones=True`, `include_warnings=True`, `max_markers=50` | `VisualRenderResult` |
 | `auto_fix_pcb_dfm` | `pcb_path`, `factory_profile="jlcpcb_4layer"`, `output_path=None`, `fix_surcharges=False`, `dry_run=False`, `max_iterations=3` | `AutoFixResult` |
 | `compare_fab_options` | `pcb_path`, `profiles=None`, `refill_zones=True` | `FabComparisonReport` |
@@ -65,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: Tumjayyy/hw-dfm-mcp@v0.3.0
+      - uses: Tumjayyy/hw-dfm-mcp@v0.4.0
         with:
           target: hardware/          # folder or single .kicad_pcb / .kicad_sch / .stl / .step
           profile: auto              # auto-detects 2/4/6-layer JLCPCB profile (or set pcbway_4layer / oshpark_4layer)
@@ -123,8 +128,12 @@ uv run --no-sync hw-dfm-mcp --transport streamable-http --host 0.0.0.0 --port 80
 ```bash
 # Pull prebuilt image from GitHub Container Registry (includes KiCad + Python + 7 factory rulesets)
 docker run --rm -p 8000:8000 ghcr.io/tumjayyy/hw-dfm-mcp:latest
-# Health check: curl http://127.0.0.1:8000/health
-# MCP endpoint: http://127.0.0.1:8000/mcp
+# Web DFM Studio UI : http://127.0.0.1:8000/
+# MCP endpoint      : http://127.0.0.1:8000/mcp
+# Health check      : curl http://127.0.0.1:8000/health
+
+# One-command Fly.io cloud deployment (uses included fly.toml)
+fly launch --no-deploy && fly deploy
 
 # Or run the PR Gate CLI directly via Docker
 docker run --rm -v "$PWD:/workspace:ro" --entrypoint hw-dfm-ci ghcr.io/tumjayyy/hw-dfm-mcp:latest /workspace --pcba --fail-on-blocker

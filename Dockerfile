@@ -26,7 +26,7 @@ COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 WORKDIR /app
 
 # Install Python runtime & locked dependencies first for Docker layer caching
-COPY pyproject.toml uv.lock AGENTS.md ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 COPY rules ./rules
 COPY src ./src
 

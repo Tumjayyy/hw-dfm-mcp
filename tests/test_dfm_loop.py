@@ -29,6 +29,11 @@ from hw_dfm_mcp.engine.sexpr import (
     patch_pcb_geometry,
     separate_vias_in_pcb,
 )
+from hw_dfm_mcp.engine.signal_integrity import (
+    calc_microstrip_impedance,
+    resolve_stackup,
+    solve_target_width_mm,
+)
 from hw_dfm_mcp.pricing.jlcpcb_parts import classify_jlcpcb_part
 from hw_dfm_mcp.schemas import (
     AutoFixResult,
@@ -40,6 +45,7 @@ from hw_dfm_mcp.schemas import (
     FactoryCapabilities,
     MechanicalDFMReport,
     PCBAReport,
+    SignalIntegrityReport,
     VisualRenderResult,
 )
 from hw_dfm_mcp.server import (
@@ -54,6 +60,7 @@ from hw_dfm_mcp.server import (
     validate_mechanical_dfm,
     validate_pcb_dfm,
     validate_schematic_erc,
+    validate_signal_integrity,
 )
 
 
@@ -72,6 +79,7 @@ BROKEN_SCH = FIXTURES_DIR / "broken_circuit.kicad_sch"
 EXPECTED_MCP_TOOLS = {
     "validate_pcb_dfm",
     "validate_schematic_erc",
+    "validate_signal_integrity",
     "render_pcb_violations",
     "get_factory_capabilities",
     "estimate_dfm_cost_risk",
@@ -598,7 +606,7 @@ def test_live_streamable_http_mcp_and_health_endpoint() -> None:
 
             # trust_env=False prevents host OS HTTP_PROXY/WinINET settings from hijacking localhost
             async with httpx2.AsyncClient(trust_env=False, timeout=30.0) as http_client:
-                # 1. Verify /health endpoint
+                # 1. Verify /health endpoint and interactive Web DFM Studio UI + REST API
                 health_resp = await http_client.get(f"http://127.0.0.1:{port}/health")
                 assert health_resp.status_code == 200
                 health_data = health_resp.json()
@@ -606,6 +614,54 @@ def test_live_streamable_http_mcp_and_health_endpoint() -> None:
                 assert health_data["service"] == "hw-dfm-mcp"
                 assert "jlcpcb_4layer" in health_data["available_profiles"]
                 assert "kicad_version" in health_data
+
+                studio_resp = await http_client.get(f"http://127.0.0.1:{port}/")
+                assert studio_resp.status_code == 200
+                assert "Hardware DFM Studio" in studio_resp.text
+                assert "/api/inspect" in studio_resp.text
+
+                inspect_pcb_resp = await http_client.post(
+                    f"http://127.0.0.1:{port}/api/inspect",
+                    json={
+                        "filename": "broken_4layer.kicad_pcb",
+                        "content": BROKEN_4L_PCB.read_text(encoding="utf-8"),
+                        "factory_profile": "jlcpcb_4layer",
+                        "side": "top",
+                        "include_pcba": True,
+                        "include_si": True,
+                    },
+                )
+                assert inspect_pcb_resp.status_code == 200
+                web_pcb = inspect_pcb_resp.json()
+                assert web_pcb["kind"] == "pcb"
+                assert web_pcb["dfm"]["status"] == "FAILED"
+                assert "DFM-001" in web_pcb["svg"]
+                assert web_pcb["signal_integrity"]["differential_pairs_found"] == 1
+
+                inspect_sch_resp = await http_client.post(
+                    f"http://127.0.0.1:{port}/api/inspect",
+                    json={
+                        "filename": "valid_circuit.kicad_sch",
+                        "content": VALID_SCH.read_text(encoding="utf-8"),
+                    },
+                )
+                assert inspect_sch_resp.status_code == 200
+                assert inspect_sch_resp.json()["erc"]["status"] == "PASSED"
+
+                autofix_resp = await http_client.post(
+                    f"http://127.0.0.1:{port}/api/autofix",
+                    json={
+                        "filename": "broken_4layer.kicad_pcb",
+                        "content": BROKEN_4L_PCB.read_text(encoding="utf-8"),
+                        "factory_profile": "jlcpcb_4layer",
+                    },
+                )
+                assert autofix_resp.status_code == 200
+                web_fix = autofix_resp.json()
+                assert web_fix["autofix"]["status"] == "FIXED_AND_PASSED"
+                assert web_fix["autofix"]["after_blockers"] == 0
+                assert "PASSED" in web_fix["svg"]
+                assert "(kicad_pcb" in web_fix["fixed_content"]
 
                 # 2. Exercise real MCP Streamable HTTP session over /mcp
                 mcp_url = f"http://127.0.0.1:{port}/mcp"
@@ -1042,6 +1098,7 @@ def test_hw_dfm_ci_cli_markdown_and_json_gate(tmp_path: Path) -> None:
             str(pass_dir),
             "--pcba",
             "--compare-fabs",
+            "--si",
             "--markdown-out",
             str(md_out),
             "--json-out",
@@ -1053,12 +1110,14 @@ def test_hw_dfm_ci_cli_markdown_and_json_gate(tmp_path: Path) -> None:
     md_text = md_out.read_text(encoding="utf-8")
     assert "PASSED" in md_text
     assert "board.kicad_pcb" in md_text
+    assert "Signal Integrity" in md_text
     assert "circuit.kicad_sch" in md_text
     assert "Schematic ERC Summary" in md_text
     assert "enclosure.stl" in md_text
     report_data = json.loads(json_out.read_text(encoding="utf-8"))
     assert report_data["overall_status"] == "PASSED"
     assert report_data["total_blockers"] == 0
+    assert report_data["pcb_results"][0]["signal_integrity"]["status"] == "PASSED"
     assert len(report_data["schematic_results"]) == 1
     assert report_data["schematic_results"][0]["erc"]["status"] == "PASSED"
     assert report_data["mechanical_results"][0]["mechanical"]["pcb_fit_check"]["fits"] is True
@@ -1215,4 +1274,75 @@ def test_jlcpcb_basic_vs_extended_parts_and_feeder_fees(tmp_path: Path) -> None:
     bom_csv = Path(pcba.bom_csv_path).read_text(encoding="utf-8")
     assert "JLCPCB Tier" in bom_csv
     assert "Suggested Basic Part" in bom_csv
+
+
+def test_validate_signal_integrity_physics_and_diff_pairs() -> None:
+    """Verify microstrip impedance formulas, inverse width solver, and differential pair skew/impedance detection."""
+    s7628 = resolve_stackup("jlcpcb_4layer_7628", 4)
+    s3313 = resolve_stackup("jlcpcb_4layer_3313", 4)
+    z0_50, _, _ = calc_microstrip_impedance(0.18, None, s3313)
+    assert 46.0 <= z0_50 <= 54.0
+
+    _, zdiff_90, _ = calc_microstrip_impedance(0.25, 0.15, s7628)
+    assert zdiff_90 is not None and 85.0 <= zdiff_90 <= 96.0
+
+    solved_w = solve_target_width_mm(90.0, 0.15, s7628)
+    _, verified_z, _ = calc_microstrip_impedance(solved_w, 0.15, s7628)
+    assert verified_z == pytest.approx(90.0, abs=1.0)
+
+    # Broken 4-layer PCB has USB_DP / USB_DM with 5.516mm skew -> BLOCKER
+    bad_si = validate_signal_integrity(str(BROKEN_4L_PCB), stackup_profile="jlcpcb_4layer_7628")
+    assert isinstance(bad_si, SignalIntegrityReport)
+    assert bad_si.status == "FAILED"
+    assert bad_si.differential_pairs_found == 1
+    usb = bad_si.differential_pairs[0]
+    assert usb.protocol == "USB_2_0"
+    assert usb.skew_mm == pytest.approx(5.516, abs=0.05)
+    assert any(v.category == "intra_pair_skew" and v.severity == "BLOCKER" for v in bad_si.violations)
+
+    # Valid 4-layer PCB has 0.0mm matched USB_DP / USB_DM -> PASSED
+    ok_si = validate_signal_integrity(str(VALID_4L_PCB))
+    assert ok_si.status == "PASSED"
+    assert ok_si.differential_pairs_found == 1
+    assert ok_si.differential_pairs[0].skew_mm == pytest.approx(0.0, abs=0.01)
+
+
+@pytest.mark.skipif(
+    not (CORPUS_DIR / "esp32_custom_4l" / "ESP32_Custom_DevBoard.kicad_sch").is_file(),
+    reason="Real-world open-source KiCad schematics not downloaded",
+)
+def test_real_world_opensource_schematics_and_si_regressions() -> None:
+    """Verify 0 generic ERC fallbacks across real GitHub schematics & accurate SI on real production PCBs."""
+    sch_paths = [
+        CORPUS_DIR / "rp2040_minimal" / "RP2040_minimal.kicad_sch",
+        CORPUS_DIR / "rp2040_dev_board" / "rp2040_dev_board.kicad_sch",
+        CORPUS_DIR / "rp2040_breadstick" / "RP2040 Dev Board.kicad_sch",
+        CORPUS_DIR / "esp32_custom_4l" / "ESP32_Custom_DevBoard.kicad_sch",
+    ]
+    for sch in sch_paths:
+        rep = validate_schematic_erc(str(sch), max_violations=0)
+        assert rep.sheets_checked >= 1
+        assert not any(v.fix_instruction.startswith("Resolve schematic ERC") for v in rep.violations)
+
+    # Hierarchical Breadstick RP2040 schematic has 2 sheets
+    hier = validate_schematic_erc(str(CORPUS_DIR / "rp2040_breadstick" / "RP2040 Dev Board.kicad_sch"))
+    assert hier.sheets_checked == 2
+
+    # Real STM32F4 production PCB has matched USB_D pair -> SI PASSED
+    stm32_pcb = CORPUS_DIR / "stm32f4_reference" / "STM32F4_REV2.kicad_pcb"
+    if stm32_pcb.is_file():
+        si_stm32 = validate_signal_integrity(str(stm32_pcb))
+        assert si_stm32.status == "PASSED"
+        assert si_stm32.differential_pairs_found == 2
+
+    # Real ESP32-P4 PCB: power rail /PW must NOT be flagged; TD/RD classify as ETHERNET; CSI/DSI as HDMI_MIPI_LVDS
+    p4_pcb = CORPUS_DIR / "olimex_esp32_p4" / "ESP32-P4-PC_Rev_D.kicad_pcb"
+    if p4_pcb.is_file():
+        si_p4 = validate_signal_integrity(str(p4_pcb), stackup_profile="jlcpcb_4layer_3313")
+        names = {p.pair_name for p in si_p4.differential_pairs}
+        assert "/PW" not in names
+        by_name = {p.pair_name: p for p in si_p4.differential_pairs}
+        assert by_name["/CSI_CLK"].protocol == "HDMI_MIPI_LVDS"
+        assert by_name["/TD"].protocol == "ETHERNET"
+        assert by_name["/RD"].protocol == "ETHERNET"
 

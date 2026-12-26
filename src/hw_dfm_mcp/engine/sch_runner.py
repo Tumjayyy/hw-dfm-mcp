@@ -60,6 +60,12 @@ _ERC_CATEGORY_MAP: dict[str, str] = {
     "different_unit_net": "multi_unit_net_mismatch",
     "different_unit_footprint": "multi_unit_footprint_mismatch",
     "extra_units": "extra_symbol_units",
+    "isolated_pin_label": "isolated_pin_label",
+    "same_local_global_label": "local_global_label_collision",
+    "single_global_label": "single_global_label",
+    "lib_symbol_mismatch": "symbol_library_mismatch",
+    "four_way_junction": "four_way_junction",
+    "unresolved_variable": "unresolved_variable",
 }
 
 
@@ -259,6 +265,35 @@ def _build_erc_fix_instruction(
     if category in {"multi_unit_net_mismatch", "multi_unit_footprint_mismatch"}:
         return (
             f"Unify shared properties/power nets across all units of {subject} at {coord} so PCB netlist synchronization stays consistent."
+        )
+    if category == "isolated_pin_label":
+        return (
+            f"Net label {subject} at {coord} connects to only a single pin: connect a matching net label on the destination "
+            "pin/sheet, replace with a global/hierarchical label if crossing sheets, or remove the unused label and place a No-Connect flag."
+        )
+    if category == "local_global_label_collision":
+        return (
+            f"Local and global labels share the same name on {subject} at {coord}: standardize on either a local label "
+            "(single-sheet scope) or a global/hierarchical label across all sheets to avoid unintended net bridging."
+        )
+    if category == "single_global_label":
+        return (
+            f"Global label {subject} at {coord} appears only once: connect its matching destination global label on another sheet "
+            "or convert it to a local label if the net is sheet-local."
+        )
+    if category == "symbol_library_mismatch":
+        return (
+            f"Update cached symbol {subject} at {coord} from its project symbol library (Tools -> Update Symbols from Library) "
+            "to keep pin definitions synchronized."
+        )
+    if category == "four_way_junction":
+        return (
+            f"Split the 4-way wire crossing at {coord} ({subject}) into two staggered 3-way T-junctions so connectivity is unambiguous."
+        )
+    if category == "unresolved_variable":
+        return (
+            f"Define the missing KiCad text variable referenced by {subject} at {coord} in project properties (`.kicad_pro`) "
+            "or replace it with a literal value."
         )
     return (
         f"Resolve schematic ERC '{rule_code}' ({description}) on {subject} at {coord} "

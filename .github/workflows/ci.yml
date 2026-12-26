@@ -36,9 +36,9 @@ jobs:
       - name: Run live self-healing & fab export demo script
         run: uv run --no-sync python scripts/demo_self_healing.py
 
-      - name: Run hw-dfm-ci PR Gate CLI smoke test (PCB + Schematic ERC)
+      - name: Run hw-dfm-ci PR Gate CLI smoke test (PCB + Schematic ERC + Signal Integrity)
         run: |
-          uv run --no-sync hw-dfm-ci tests/fixtures/valid_4layer.kicad_pcb --pcba --compare-fabs --markdown-out /tmp/dfm_report.md --fail-on-blocker
+          uv run --no-sync hw-dfm-ci tests/fixtures/valid_4layer.kicad_pcb --pcba --compare-fabs --si --markdown-out /tmp/dfm_report.md --fail-on-blocker
           uv run --no-sync hw-dfm-ci tests/fixtures/valid_circuit.kicad_sch --fail-on-blocker
 
       - name: Build distribution wheel and verify bundled rules
@@ -75,14 +75,15 @@ jobs:
           test "${{ steps.local_action.outputs.status }}" = "PASSED"
           test "${{ steps.local_action.outputs.blockers }}" = "0"
 
-      - name: Verify Streamable HTTP container /health endpoint
+      - name: Verify Streamable HTTP container /health and Web DFM Studio UI
         run: |
           docker run -d --rm --name hw-dfm-ci -p 8000:8000 hw-dfm-mcp:ci
           trap "docker logs hw-dfm-ci || true; docker stop hw-dfm-ci || true" EXIT
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8000/health; then
               echo ""
-              echo "Container /health OK!"
+              curl -fsS http://127.0.0.1:8000/ | grep -q "Hardware DFM Studio"
+              echo "Container /health and Web DFM Studio UI OK!"
               exit 0
             fi
             sleep 1
