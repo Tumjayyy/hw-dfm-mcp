@@ -195,6 +195,19 @@ class BOMLineItem(BaseModel):
     footprint: str = Field(..., description="KiCad footprint library identifier.")
     part_number: str | None = Field(default=None, description="LCSC or MPN part number if embedded in footprint properties.")
     mount_type: Literal["smd", "through_hole", "mixed", "virtual"] = "smd"
+    jlcpcb_tier: Literal["BASIC", "EXTENDED", "UNKNOWN"] = Field(
+        default="UNKNOWN",
+        description="JLCPCB SMT library classification: BASIC ($0 feeder fee), EXTENDED ($3 feeder fee), or UNKNOWN.",
+    )
+    feeder_fee_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Estimated per-unique-part SMT feeder setup surcharge in USD ($3.00 for JLCPCB Extended parts).",
+    )
+    suggested_basic_part: str | None = Field(
+        default=None,
+        description="Drop-in JLCPCB Basic LCSC part suggestion to eliminate Extended feeder fees when available.",
+    )
 
 
 class PCBAFinding(BaseModel):
@@ -223,6 +236,21 @@ class PCBAReport(BaseModel):
     top_side_smd_count: int = Field(default=0, ge=0)
     bottom_side_smd_count: int = Field(default=0, ge=0)
     assembly_sides: Literal["NONE", "TOP_ONLY", "BOTTOM_ONLY", "DOUBLE_SIDED"] = "NONE"
+    basic_part_count: int = Field(
+        default=0,
+        ge=0,
+        description="Unique BOM lines matched to JLCPCB Basic SMT catalog ($0 feeder fee).",
+    )
+    extended_part_count: int = Field(
+        default=0,
+        ge=0,
+        description="Unique BOM lines classified as JLCPCB Extended SMT parts ($3 feeder setup fee each).",
+    )
+    estimated_extended_feeder_fee_usd: float = Field(
+        default=0.0,
+        ge=0.0,
+        description="Estimated JLCPCB Extended feeder loading surcharge ($3.00 per unique Extended SMT part).",
+    )
     summary: DFMSummary
     findings: list[PCBAFinding] = Field(default_factory=list)
     bom: list[BOMLineItem] = Field(default_factory=list)
@@ -345,3 +373,63 @@ class AutoFixResult(BaseModel):
     patches_applied: list[str] = Field(default_factory=list)
     remaining_blockers: list[DFMViolation] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
+
+
+class AnnotatedMarker(BaseModel):
+    """Single spatial violation callout rendered onto an annotated PCB SVG."""
+
+    violation_id: str = Field(..., description="Matching DFM violation ID, e.g., 'DFM-001'.")
+    severity: Severity
+    category: str
+    component_or_net: str
+    board_x_mm: float
+    board_y_mm: float
+    svg_x_mm: float
+    svg_y_mm: float
+    layer: str
+
+
+class VisualRenderResult(BaseModel):
+    """Structured output contract for render_pcb_violations (annotated PCB SVG overlay)."""
+
+    status: ValidationStatus = Field(..., description="Board DFM status: PASSED when BLOCKER == 0, else FAILED.")
+    pcb_file: str
+    factory_profile: str
+    kicad_version: str
+    side: Literal["top", "bottom"] = "top"
+    svg_path: str = Field(..., description="Absolute path to the generated annotated SVG file.")
+    width_mm: float = Field(..., ge=0.0)
+    height_mm: float = Field(..., ge=0.0)
+    annotated_count: int = Field(default=0, ge=0)
+    markers: list[AnnotatedMarker] = Field(default_factory=list)
+    dfm_summary: DFMSummary
+    notes: list[str] = Field(default_factory=list)
+
+
+class ERCViolation(BaseModel):
+    """Single actionable KiCad schematic ERC finding translated for AI agent self-correction."""
+
+    id: str = Field(..., description="Stable violation ID within the ERC report, e.g., 'ERC-001'.")
+    severity: Severity = Field(..., description="BLOCKER for electrical errors, WARNING for advisory checks.")
+    category: str = Field(..., description="Normalized ERC category (e.g., 'power_pin_not_driven', 'pin_not_connected').")
+    rule_code: str = Field(..., description="Underlying KiCad ERC violation type.")
+    sheet: str = Field(default="/", description="Hierarchical schematic sheet path.")
+    component_or_net: str = Field(..., description="Affected symbol, pin, label, or wire identifier.")
+    location_mm: LocationMM = Field(..., description="Schematic coordinate in mm on the sheet.")
+    issue: str = Field(..., description="Concise machine- and human-readable problem summary.")
+    fix_instruction: str = Field(..., description="Explicit schematic repair instruction for the .kicad_sch file.")
+
+
+class ERCReport(BaseModel):
+    """Structured Agent-First output contract for validate_schematic_erc."""
+
+    status: ValidationStatus = Field(..., description="PASSED when BLOCKER == 0, otherwise FAILED.")
+    schematic_file: str
+    kicad_version: str
+    sheets_checked: int = Field(default=1, ge=0)
+    summary: DFMSummary
+    category_breakdown: dict[str, int] = Field(default_factory=dict)
+    truncated_count: int = Field(default=0, ge=0)
+    violations: list[ERCViolation] = Field(default_factory=list)
+    notes: list[str] = Field(default_factory=list)
+

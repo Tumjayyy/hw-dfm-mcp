@@ -36,8 +36,10 @@ jobs:
       - name: Run live self-healing & fab export demo script
         run: uv run --no-sync python scripts/demo_self_healing.py
 
-      - name: Run hw-dfm-ci PR Gate CLI smoke test
-        run: uv run --no-sync hw-dfm-ci tests/fixtures/valid_4layer.kicad_pcb --pcba --compare-fabs --markdown-out /tmp/dfm_report.md --fail-on-blocker
+      - name: Run hw-dfm-ci PR Gate CLI smoke test (PCB + Schematic ERC)
+        run: |
+          uv run --no-sync hw-dfm-ci tests/fixtures/valid_4layer.kicad_pcb --pcba --compare-fabs --markdown-out /tmp/dfm_report.md --fail-on-blocker
+          uv run --no-sync hw-dfm-ci tests/fixtures/valid_circuit.kicad_sch --fail-on-blocker
 
       - name: Build distribution wheel and verify bundled rules
         run: |
@@ -54,6 +56,24 @@ jobs:
 
       - name: Build Docker image
         run: docker build -t hw-dfm-mcp:ci .
+
+      - name: Smoke-test reusable GitHub Action (action.yml) against local CI image
+        id: local_action
+        uses: ./
+        with:
+          target: tests/fixtures/valid_4layer.kicad_pcb
+          profile: jlcpcb_4layer
+          pcba: "true"
+          compare-fabs: "true"
+          fail-on-blocker: "true"
+          post-pr-comment: "false"
+          image: hw-dfm-mcp:ci
+
+      - name: Verify reusable Action outputs
+        run: |
+          echo "Action status=${{ steps.local_action.outputs.status }} blockers=${{ steps.local_action.outputs.blockers }}"
+          test "${{ steps.local_action.outputs.status }}" = "PASSED"
+          test "${{ steps.local_action.outputs.blockers }}" = "0"
 
       - name: Verify Streamable HTTP container /health endpoint
         run: |

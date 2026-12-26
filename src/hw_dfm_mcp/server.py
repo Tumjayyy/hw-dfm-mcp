@@ -26,6 +26,8 @@ from hw_dfm_mcp.engine.drc_parser import parse_drc_report
 from hw_dfm_mcp.engine.fab_exporter import export_fab_package as _export_fab_package
 from hw_dfm_mcp.engine.kicad_runner import get_kicad_version, run_kicad_drc
 from hw_dfm_mcp.engine.pcba_analyzer import analyze_pcba_assembly as _analyze_pcba_assembly
+from hw_dfm_mcp.engine.sch_runner import validate_schematic_erc as _validate_schematic_erc
+from hw_dfm_mcp.engine.visual_renderer import render_pcb_violations as _render_pcb_violations
 from hw_dfm_mcp.mechanical.cad_analyzer import (
     validate_mechanical_dfm as _validate_mechanical_dfm,
 )
@@ -38,11 +40,13 @@ from hw_dfm_mcp.schemas import (
     AutoFixResult,
     CostRiskEstimate,
     DFMReport,
+    ERCReport,
     FabComparisonReport,
     FabPackageResult,
     FactoryCapabilities,
     MechanicalDFMReport,
     PCBAReport,
+    VisualRenderResult,
 )
 
 
@@ -279,6 +283,67 @@ def export_fab_package(
         factory_profile=factory_profile,
         require_dfm_pass=require_dfm_pass,
         refill_zones=refill_zones,
+    )
+
+
+@mcp.tool(structured_output=True)
+def render_pcb_violations(
+    pcb_path: str,
+    output_path: str,
+    factory_profile: str = "jlcpcb_4layer",
+    side: Literal["top", "bottom"] = "top",
+    refill_zones: bool = True,
+    include_warnings: bool = True,
+    max_markers: int = 50,
+) -> VisualRenderResult:
+    """Render an annotated SVG image of a KiCad PCB with color-coded DFM violation callouts.
+
+    Plots the board via headless `kicad-cli pcb export svg`, overlays red BLOCKER, amber
+    COST_SURCHARGE, and cyan WARNING crosshair markers with `DFM-xxx` callout badges,
+    pairwise clearance links, hover tooltips, and a dark HUD summary banner.
+
+    Args:
+        pcb_path: Path to the KiCad `.kicad_pcb` board file.
+        output_path: Destination `.svg` file path for the annotated visual overlay.
+        factory_profile: Target factory capability profile (default `jlcpcb_4layer`).
+        side: Board view to render (`top` or `bottom` mirrored; default `top`).
+        refill_zones: Refill copper pour zones before DRC when supported (default True).
+        include_warnings: Include cyan WARNING markers in addition to BLOCKER/COST_SURCHARGE (default True).
+        max_markers: Maximum number of spatial callout markers to overlay (default 50).
+    """
+    return _render_pcb_violations(
+        pcb_path=pcb_path,
+        output_path=output_path,
+        factory_profile=factory_profile,
+        side=side,
+        refill_zones=refill_zones,
+        include_warnings=include_warnings,
+        max_markers=max_markers,
+    )
+
+
+@mcp.tool(structured_output=True)
+def validate_schematic_erc(
+    schematic_path: str,
+    max_violations: int = 100,
+    include_warnings: bool = True,
+) -> ERCReport:
+    """Run headless KiCad Schematic ERC and return structured electrical violations with fix instructions.
+
+    Non-destructively copies the target `.kicad_sch` (along with sibling hierarchical sub-sheets
+    and `.kicad_pro`) into an isolated temporary workspace, runs `kicad-cli sch erc --format json`,
+    filters headless desktop library-table noise, and maps electrical defects (undriven power pins,
+    unconnected pins, dangling labels/wires, pin conflicts, duplicates) to concrete repair steps.
+
+    Args:
+        schematic_path: Path to the root KiCad `.kicad_sch` schematic file.
+        max_violations: Maximum ERC findings returned in `violations` (0 = unlimited; default 100).
+        include_warnings: Include non-blocking ERC WARNING items in `violations` (default True).
+    """
+    return _validate_schematic_erc(
+        schematic_path=schematic_path,
+        max_violations=max_violations,
+        include_warnings=include_warnings,
     )
 
 

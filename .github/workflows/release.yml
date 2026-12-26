@@ -1,0 +1,68 @@
+name: Publish Docker Image to GHCR
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-ghcr:
+    name: Build & Push ghcr.io/tumjayyy/hw-dfm-mcp
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+
+      - name: Build and push Docker image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke-test published GHCR image (/health & hw-dfm-ci)
+        run: |
+          IMAGE_TAG="ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]'):latest"
+          docker pull "$IMAGE_TAG"
+          docker run --rm --entrypoint hw-dfm-ci "$IMAGE_TAG" --help
+          docker run -d --rm --name hw-dfm-ghcr-test -p 8000:8000 "$IMAGE_TAG"
+          trap "docker logs hw-dfm-ghcr-test || true; docker stop hw-dfm-ghcr-test || true" EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8000/health; then
+              echo ""
+              echo "Published GHCR container /health OK!"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Published GHCR container failed /health check"
+          exit 1

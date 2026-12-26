@@ -1,0 +1,174 @@
+name: "Hardware DFM CI Gate"
+description: "Headless KiCad PCB DFM, Schematic ERC, PCBA Basic/Extended cost & Mechanical STL/STEP CI/CD gate with sticky PR comments"
+author: "Tumjayyy"
+
+branding:
+  icon: "cpu"
+  color: "blue"
+
+inputs:
+  target:
+    description: "Relative path inside the repository to a .kicad_pcb, .kicad_sch, .stl/.step file, or directory to scan."
+    required: false
+    default: "."
+  profile:
+    description: "Factory PCB profile (`auto`, `jlcpcb_2layer`, `jlcpcb_4layer`, `jlcpcb_6layer`, `pcbway_2layer`, `pcbway_4layer`, `oshpark_2layer`, `oshpark_4layer`)."
+    required: false
+    default: "auto"
+  mech-profile:
+    description: "Mechanical CAD process profile (`cnc_aluminum_6061`, `cnc_abs_delrin`, `sla_resin`, `fdm_3dprint`)."
+    required: false
+    default: "cnc_aluminum_6061"
+  pcba:
+    description: "Run PCBA assembly DFM & JLCPCB Basic vs Extended feeder fee checks (`true` / `false`)."
+    required: false
+    default: "true"
+  compare-fabs:
+    description: "Run parallel multi-fab cost & DFM comparison (`true` / `false`)."
+    required: false
+    default: "false"
+  fail-on-blocker:
+    description: "Fail the CI workflow step if any BLOCKER violations are found (`true` / `false`)."
+    required: false
+    default: "true"
+  post-pr-comment:
+    description: "Post or update a sticky PR comment on pull_request events (`true` / `false`). Requires `pull-requests: write` permission."
+    required: false
+    default: "true"
+  image:
+    description: "Container image containing hw-dfm-mcp + kicad-cli (or `build-local` to build from this action's Dockerfile)."
+    required: false
+    default: "ghcr.io/tumjayyy/hw-dfm-mcp:latest"
+
+outputs:
+  status:
+    description: "Overall hardware CI status (`PASSED` or `FAILED`)."
+    value: ${{ steps.run_gate.outputs.status }}
+  blockers:
+    description: "Total BLOCKER count across PCBs, schematics, PCBA, and mechanical models."
+    value: ${{ steps.run_gate.outputs.blockers }}
+  markdown-report:
+    description: "Path to the generated GitHub-flavored Markdown report."
+    value: ${{ steps.run_gate.outputs.markdown_report }}
+  json-report:
+    description: "Path to the generated machine-readable JSON report."
+    value: ${{ steps.run_gate.outputs.json_report }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run headless Hardware DFM CI gate
+      id: run_gate
+      shell: bash
+      env:
+        INPUT_TARGET: ${{ inputs.target }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_MECH_PROFILE: ${{ inputs.mech-profile }}
+        INPUT_PCBA: ${{ inputs.pcba }}
+        INPUT_COMPARE_FABS: ${{ inputs.compare-fabs }}
+        INPUT_FAIL_ON_BLOCKER: ${{ inputs.fail-on-blocker }}
+        INPUT_IMAGE: ${{ inputs.image }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+
+        IMAGE_TAG="$INPUT_IMAGE"
+        if [ "$IMAGE_TAG" = "build-local" ]; then
+          IMAGE_TAG="hw-dfm-mcp:action-local"
+          docker build -t "$IMAGE_TAG" "$ACTION_PATH"
+        fi
+
+        OUT_DIR="${RUNNER_TEMP:-/tmp}/hw-dfm-ci-out"
+        mkdir -p "$OUT_DIR"
+
+        CMD_ARGS=(
+          "/workspace/${INPUT_TARGET}"
+          "--profile" "$INPUT_PROFILE"
+          "--mech-profile" "$INPUT_MECH_PROFILE"
+          "--markdown-out" "/out/hw-dfm-report.md"
+          "--json-out" "/out/hw-dfm-report.json"
+        )
+        if [ "$INPUT_PCBA" = "true" ]; then
+          CMD_ARGS+=("--pcba")
+        fi
+        if [ "$INPUT_COMPARE_FABS" = "true" ]; then
+          CMD_ARGS+=("--compare-fabs")
+        fi
+        if [ "$INPUT_FAIL_ON_BLOCKER" = "true" ]; then
+          CMD_ARGS+=("--fail-on-blocker")
+        fi
+
+        set +e
+        docker run --rm \
+          -v "${GITHUB_WORKSPACE}:/workspace:ro" \
+          -v "${OUT_DIR}:/out" \
+          --entrypoint hw-dfm-ci \
+          "$IMAGE_TAG" \
+          "${CMD_ARGS[@]}"
+        GATE_EXIT=$?
+        set -e
+
+        MD_FILE="${OUT_DIR}/hw-dfm-report.md"
+        JSON_FILE="${OUT_DIR}/hw-dfm-report.json"
+
+        if [ -f "$MD_FILE" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          cat "$MD_FILE" >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        STATUS="FAILED"
+        BLOCKERS="1"
+        if [ -f "$JSON_FILE" ]; then
+          STATUS=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('overall_status','FAILED'))" "$JSON_FILE")
+          BLOCKERS=$(python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get('total_blockers',0))" "$JSON_FILE")
+        fi
+
+        echo "status=${STATUS}" >> "$GITHUB_OUTPUT"
+        echo "blockers=${BLOCKERS}" >> "$GITHUB_OUTPUT"
+        echo "markdown_report=${MD_FILE}" >> "$GITHUB_OUTPUT"
+        echo "json_report=${JSON_FILE}" >> "$GITHUB_OUTPUT"
+        echo "gate_exit=${GATE_EXIT}" >> "$GITHUB_OUTPUT"
+
+    - name: Post or update sticky Pull Request comment
+      if: ${{ inputs.post-pr-comment == 'true' && github.event_name == 'pull_request' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REPO: ${{ github.repository }}
+        MD_FILE: ${{ steps.run_gate.outputs.markdown_report }}
+      run: |
+        set -euo pipefail
+        if [ ! -f "$MD_FILE" ]; then
+          echo "No markdown report generated; skipping PR comment."
+          exit 0
+        fi
+        MARKER="<!-- hw-dfm-ci-report -->"
+        BODY_FILE="${RUNNER_TEMP:-/tmp}/hw-dfm-pr-body.md"
+        {
+          echo "$MARKER"
+          cat "$MD_FILE"
+          echo ""
+          echo "_Generated by [hw-dfm-mcp](https://github.com/Tumjayyy/hw-dfm-mcp) Hardware CI/CD Gate_"
+        } > "$BODY_FILE"
+
+        EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate \
+          --jq ".[] | select(.body | contains(\"${MARKER}\")) | .id" | head -n 1 || true)
+
+        if [ -n "$EXISTING_ID" ]; then
+          gh api --method PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" \
+            -F "body=@${BODY_FILE}" >/dev/null
+          echo "Updated sticky PR comment #${EXISTING_ID}."
+        else
+          gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+            -F "body=@${BODY_FILE}" >/dev/null
+          echo "Created sticky PR comment on PR #${PR_NUMBER}."
+        fi
+
+    - name: Enforce BLOCKER gate status
+      if: ${{ inputs.fail-on-blocker == 'true' && steps.run_gate.outputs.gate_exit != '0' }}
+      shell: bash
+      env:
+        BLOCKERS: ${{ steps.run_gate.outputs.blockers }}
+      run: |
+        echo "::error::Hardware DFM CI gate failed with ${BLOCKERS} BLOCKER violation(s)."
+        exit 1

@@ -6,6 +6,7 @@ dist/
 build/
 *.egg-info/
 KiCad/
+*.kicad_prl
 tests/real_world_corpus/
 .DS_Store
 Thumbs.db

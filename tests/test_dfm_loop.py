@@ -8,6 +8,7 @@ import re
 import shutil
 import socket
 import sys
+import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
@@ -28,15 +29,18 @@ from hw_dfm_mcp.engine.sexpr import (
     patch_pcb_geometry,
     separate_vias_in_pcb,
 )
+from hw_dfm_mcp.pricing.jlcpcb_parts import classify_jlcpcb_part
 from hw_dfm_mcp.schemas import (
     AutoFixResult,
     CostRiskEstimate,
     DFMReport,
+    ERCReport,
     FabComparisonReport,
     FabPackageResult,
     FactoryCapabilities,
     MechanicalDFMReport,
     PCBAReport,
+    VisualRenderResult,
 )
 from hw_dfm_mcp.server import (
     analyze_pcba_assembly,
@@ -46,8 +50,10 @@ from hw_dfm_mcp.server import (
     export_fab_package,
     get_factory_capabilities,
     mcp,
+    render_pcb_violations,
     validate_mechanical_dfm,
     validate_pcb_dfm,
+    validate_schematic_erc,
 )
 
 
@@ -60,6 +66,21 @@ REALISTIC_4L_PCB = FIXTURES_DIR / "realistic_mcu_4layer.kicad_pcb"
 VALID_ENCLOSURE_STL = FIXTURES_DIR / "valid_enclosure_cnc.stl"
 BROKEN_ENCLOSURE_STL = FIXTURES_DIR / "broken_enclosure_cnc.stl"
 SMALL_FILLET_STEP = FIXTURES_DIR / "small_fillet_bracket.step"
+VALID_SCH = FIXTURES_DIR / "valid_circuit.kicad_sch"
+BROKEN_SCH = FIXTURES_DIR / "broken_circuit.kicad_sch"
+
+EXPECTED_MCP_TOOLS = {
+    "validate_pcb_dfm",
+    "validate_schematic_erc",
+    "render_pcb_violations",
+    "get_factory_capabilities",
+    "estimate_dfm_cost_risk",
+    "export_fab_package",
+    "analyze_pcba_assembly",
+    "validate_mechanical_dfm",
+    "compare_fab_options",
+    "auto_fix_pcb_dfm",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -273,16 +294,7 @@ def test_mcp_server_registers_and_executes_all_tools() -> None:
     async def _run_mcp_checks() -> None:
         tools = await mcp.list_tools()
         tool_names = {t.name for t in tools}
-        assert tool_names == {
-            "validate_pcb_dfm",
-            "get_factory_capabilities",
-            "estimate_dfm_cost_risk",
-            "export_fab_package",
-            "analyze_pcba_assembly",
-            "validate_mechanical_dfm",
-            "compare_fab_options",
-            "auto_fix_pcb_dfm",
-        }
+        assert tool_names == EXPECTED_MCP_TOOLS
 
         # Invoke get_factory_capabilities over MCP dispatcher
         cap_result = await mcp.call_tool(
@@ -426,16 +438,7 @@ def test_live_stdio_mcp_subprocess_self_healing_loop(tmp_path: Path) -> None:
                 assert server_info.name == "hw-dfm-mcp"
 
                 tools_resp = await session.list_tools()
-                assert {t.name for t in tools_resp.tools} == {
-                    "validate_pcb_dfm",
-                    "get_factory_capabilities",
-                    "estimate_dfm_cost_risk",
-                    "export_fab_package",
-                    "analyze_pcba_assembly",
-                    "validate_mechanical_dfm",
-                    "compare_fab_options",
-                    "auto_fix_pcb_dfm",
-                }
+                assert {t.name for t in tools_resp.tools} == EXPECTED_MCP_TOOLS
 
                 # 1. Validate broken board over live stdio JSON-RPC
                 first_res = await session.call_tool(
@@ -618,16 +621,7 @@ def test_live_streamable_http_mcp_and_health_endpoint() -> None:
                         assert info is not None and info.name == "hw-dfm-mcp"
 
                         tools_resp = await session.list_tools()
-                        assert {t.name for t in tools_resp.tools} == {
-                            "validate_pcb_dfm",
-                            "get_factory_capabilities",
-                            "estimate_dfm_cost_risk",
-                            "export_fab_package",
-                            "analyze_pcba_assembly",
-                            "validate_mechanical_dfm",
-                            "compare_fab_options",
-                            "auto_fix_pcb_dfm",
-                        }
+                        assert {t.name for t in tools_resp.tools} == EXPECTED_MCP_TOOLS
 
                         val_res = await session.call_tool(
                             "validate_pcb_dfm",
@@ -1033,10 +1027,11 @@ def test_auto_fix_pcb_dfm_dry_run_and_full_pass(tmp_path: Path) -> None:
 
 
 def test_hw_dfm_ci_cli_markdown_and_json_gate(tmp_path: Path) -> None:
-    """Verify hw-dfm-ci scans PCB + STL enclosure, writes Markdown/JSON, and enforces PR gate."""
+    """Verify hw-dfm-ci scans PCB + Schematic + STL enclosure, writes Markdown/JSON, and enforces PR gate."""
     pass_dir = tmp_path / "passing_hw_repo"
     pass_dir.mkdir()
     shutil.copy2(VALID_4L_PCB, pass_dir / "board.kicad_pcb")
+    shutil.copy2(VALID_SCH, pass_dir / "circuit.kicad_sch")
     shutil.copy2(VALID_ENCLOSURE_STL, pass_dir / "enclosure.stl")
 
     md_out = tmp_path / "pr_report.md"
@@ -1058,14 +1053,166 @@ def test_hw_dfm_ci_cli_markdown_and_json_gate(tmp_path: Path) -> None:
     md_text = md_out.read_text(encoding="utf-8")
     assert "PASSED" in md_text
     assert "board.kicad_pcb" in md_text
+    assert "circuit.kicad_sch" in md_text
+    assert "Schematic ERC Summary" in md_text
     assert "enclosure.stl" in md_text
     report_data = json.loads(json_out.read_text(encoding="utf-8"))
     assert report_data["overall_status"] == "PASSED"
     assert report_data["total_blockers"] == 0
+    assert len(report_data["schematic_results"]) == 1
+    assert report_data["schematic_results"][0]["erc"]["status"] == "PASSED"
     assert report_data["mechanical_results"][0]["mechanical"]["pcb_fit_check"]["fits"] is True
 
-    # Failing board MUST exit with status 1 when --fail-on-blocker is set
+    # Failing PCB and failing schematic MUST exit with status 1 when --fail-on-blocker is set
     with pytest.raises(SystemExit) as exc_info:
         ci_main([str(BROKEN_4L_PCB), "--fail-on-blocker"])
     assert exc_info.value.code == 1
+
+    with pytest.raises(SystemExit) as exc_sch:
+        ci_main([str(BROKEN_SCH), "--fail-on-blocker"])
+    assert exc_sch.value.code == 1
+
+
+def test_render_pcb_violations_top_and_bottom_svg(tmp_path: Path) -> None:
+    """Verify headless KiCad SVG plotting + violation callout overlay on top, mirrored bottom, and passing boards."""
+    top_out = tmp_path / "broken_top.svg"
+    bot_out = tmp_path / "broken_bottom.svg"
+    ok_out = tmp_path / "valid_top.svg"
+
+    top_res = render_pcb_violations(
+        str(BROKEN_4L_PCB),
+        output_path=str(top_out),
+        factory_profile="jlcpcb_4layer",
+        side="top",
+    )
+    assert isinstance(top_res, VisualRenderResult)
+    assert top_res.status == "FAILED"
+    assert top_res.side == "top"
+    assert top_res.annotated_count >= 6
+    assert top_out.is_file()
+    top_svg = top_out.read_text(encoding="utf-8")
+    root = ET.fromstring(top_svg)
+    assert root.tag.endswith("svg")
+    assert 'id="hw-dfm-annotations"' in top_svg
+    assert 'id="hw-dfm-hud"' in top_svg
+    assert "DFM-001" in top_svg
+    assert "FAILED" in top_svg
+
+    bot_res = render_pcb_violations(
+        str(BROKEN_4L_PCB),
+        output_path=str(bot_out),
+        factory_profile="jlcpcb_4layer",
+        side="bottom",
+    )
+    assert bot_res.side == "bottom"
+    assert bot_res.annotated_count == top_res.annotated_count
+    ET.fromstring(bot_out.read_text(encoding="utf-8"))
+    # Mirrored bottom view reflects svg_x across the board width
+    m_top = top_res.markers[0]
+    m_bot = bot_res.markers[0]
+    assert m_top.svg_y_mm == pytest.approx(m_bot.svg_y_mm, abs=0.01)
+    assert (m_top.svg_x_mm + m_bot.svg_x_mm) == pytest.approx(top_res.width_mm, abs=0.05)
+
+    ok_res = render_pcb_violations(
+        str(VALID_4L_PCB),
+        output_path=str(ok_out),
+        factory_profile="jlcpcb_4layer",
+        side="top",
+    )
+    assert ok_res.status == "PASSED"
+    assert ok_res.annotated_count == 0
+    ok_svg = ok_out.read_text(encoding="utf-8")
+    ET.fromstring(ok_svg)
+    assert "PASSED" in ok_svg
+
+
+def test_validate_schematic_erc_valid_and_broken() -> None:
+    """Verify headless `kicad-cli sch erc` passes clean schematics and translates electrical errors."""
+    valid = validate_schematic_erc(str(VALID_SCH))
+    assert isinstance(valid, ERCReport)
+    assert valid.status == "PASSED"
+    assert valid.summary.BLOCKER == 0
+    assert valid.summary.WARNING == 0
+    assert valid.sheets_checked == 1
+    assert valid.violations == []
+
+    broken = validate_schematic_erc(str(BROKEN_SCH))
+    assert broken.status == "FAILED"
+    assert broken.summary.BLOCKER >= 6
+    assert broken.summary.WARNING >= 1
+    assert {
+        "dangling_label",
+        "pin_not_connected",
+        "pin_not_driven",
+        "power_pin_not_driven",
+        "unconnected_wire",
+    }.issubset(set(broken.category_breakdown))
+    assert all(v.id.startswith("ERC-") for v in broken.violations)
+    assert all(not v.fix_instruction.startswith("Resolve schematic ERC") for v in broken.violations)
+
+    # include_warnings=False omits warnings from list while keeping summary count accurate
+    no_warn = validate_schematic_erc(str(BROKEN_SCH), include_warnings=False)
+    assert no_warn.summary.WARNING == broken.summary.WARNING
+    assert all(v.severity != "WARNING" for v in no_warn.violations)
+
+
+def test_jlcpcb_basic_vs_extended_parts_and_feeder_fees(tmp_path: Path) -> None:
+    """Verify JLCPCB Basic ($0) vs Extended ($3) part classification, drop-in swaps, and PCBA reporting."""
+    # 1. Explicit Basic LCSC part -> BASIC ($0)
+    basic_exact = classify_jlcpcb_part(
+        part_number="C25804",
+        comment="10k",
+        footprint="Resistor_SMD:R_0603_1608Metric",
+        designators=["R1"],
+        mount_type="smd",
+    )
+    assert basic_exact.tier == "BASIC"
+    assert basic_exact.feeder_fee_usd == 0.0
+
+    # 2. Explicit Extended LCSC part with standard 10k 0603 equivalent -> EXTENDED ($3) + swap suggestion
+    ext_swappable = classify_jlcpcb_part(
+        part_number="C999999",
+        comment="10k",
+        footprint="Resistor_SMD:R_0603_1608Metric",
+        designators=["R2"],
+        mount_type="smd",
+    )
+    assert ext_swappable.tier == "EXTENDED"
+    assert ext_swappable.feeder_fee_usd == pytest.approx(3.0)
+    assert ext_swappable.suggested_basic_part is not None
+    assert "C25804" in ext_swappable.suggested_basic_part
+
+    # 3. Unspecified standard 100nF 0603 MLCC -> BASIC eligible + C14663 recommendation
+    inferred_basic = classify_jlcpcb_part(
+        part_number=None,
+        comment="100nF",
+        footprint="Capacitor_SMD:C_0603_1608Metric",
+        designators=["C1"],
+        mount_type="smd",
+    )
+    assert inferred_basic.tier == "BASIC"
+    assert inferred_basic.feeder_fee_usd == 0.0
+    assert inferred_basic.suggested_basic_part is not None
+    assert "C14663" in inferred_basic.suggested_basic_part
+
+    # 4. Specialty SMD IC -> EXTENDED ($3)
+    ext_ic = classify_jlcpcb_part(
+        part_number=None,
+        comment="STM32F405RGT6",
+        footprint="Package_QFP:LQFP-64_10x10mm_P0.5mm",
+        designators=["U1"],
+        mount_type="smd",
+    )
+    assert ext_ic.tier == "EXTENDED"
+    assert ext_ic.feeder_fee_usd == pytest.approx(3.0)
+
+    # 5. End-to-end PCBA report integrates Basic/Extended counts, feeder fee & BOM CSV column
+    pcba = analyze_pcba_assembly(str(VALID_4L_PCB), output_dir=str(tmp_path / "pcba_tiers"))
+    assert pcba.extended_part_count >= 1
+    assert pcba.estimated_extended_feeder_fee_usd == pytest.approx(pcba.extended_part_count * 3.0)
+    assert any(f.code == "EXTENDED_PART_FEEDER_FEE" and f.severity == "COST_SURCHARGE" for f in pcba.findings)
+    assert pcba.bom_csv_path is not None
+    bom_csv = Path(pcba.bom_csv_path).read_text(encoding="utf-8")
+    assert "JLCPCB Tier" in bom_csv
+    assert "Suggested Basic Part" in bom_csv
 

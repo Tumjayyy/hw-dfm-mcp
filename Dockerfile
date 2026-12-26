@@ -8,6 +8,7 @@ USER root
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \
     UV_LINK_MODE=copy \
+    PATH="/app/.venv/bin:$PATH" \
     HW_DFM_MCP_TRANSPORT=streamable-http \
     HW_DFM_MCP_HOST=0.0.0.0 \
     HW_DFM_MCP_PORT=8000
@@ -31,8 +32,8 @@ COPY src ./src
 
 RUN uv sync --frozen --python 3.12 --no-dev
 
-# Verify headless kicad-cli and Python entrypoint at image build time
-RUN kicad-cli --version && uv run --no-sync python -c "import hw_dfm_mcp.server"
+# Verify headless kicad-cli and Python entrypoints at image build time
+RUN kicad-cli --version && hw-dfm-ci --help >/dev/null && python -c "import hw_dfm_mcp.server"
 
 EXPOSE 8000
 

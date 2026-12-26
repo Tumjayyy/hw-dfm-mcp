@@ -18,6 +18,7 @@ from hw_dfm_mcp.engine.auto_fixer import compare_fab_options
 from hw_dfm_mcp.engine.drc_parser import parse_drc_report
 from hw_dfm_mcp.engine.kicad_runner import run_kicad_drc
 from hw_dfm_mcp.engine.pcba_analyzer import analyze_pcba_assembly
+from hw_dfm_mcp.engine.sch_runner import validate_schematic_erc
 from hw_dfm_mcp.engine.sexpr import inspect_pcb
 from hw_dfm_mcp.mechanical.cad_analyzer import validate_mechanical_dfm
 from hw_dfm_mcp.pricing.rules_estimator import estimate_cost_risk
@@ -26,16 +27,19 @@ from hw_dfm_mcp.pricing.rules_estimator import estimate_cost_risk
 _SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules", "dist", "build", "real_world_corpus"}
 
 
-def _discover_files(target: Path) -> tuple[list[Path], list[Path]]:
+def _discover_files(target: Path) -> tuple[list[Path], list[Path], list[Path]]:
     if target.is_file():
         suf = target.suffix.lower()
         if suf == ".kicad_pcb":
-            return [target], []
+            return [target], [], []
+        if suf == ".kicad_sch":
+            return [], [target], []
         if suf in {".stl", ".step", ".stp"}:
-            return [], [target]
+            return [], [], [target]
         raise ValueError(f"Unsupported file extension: {target.name}")
 
     pcbs: list[Path] = []
+    schs: list[Path] = []
     mechs: list[Path] = []
     for p in sorted(target.rglob("*")):
         if not p.is_file():
@@ -45,9 +49,11 @@ def _discover_files(target: Path) -> tuple[list[Path], list[Path]]:
         suf = p.suffix.lower()
         if suf == ".kicad_pcb":
             pcbs.append(p)
+        elif suf == ".kicad_sch":
+            schs.append(p)
         elif suf in {".stl", ".step", ".stp"}:
             mechs.append(p)
-    return pcbs, mechs
+    return pcbs, schs, mechs
 
 
 def _auto_profile(pcb_path: Path) -> str:
@@ -113,8 +119,40 @@ def render_markdown_report(payload: dict[str, Any]) -> str:
                 pcba = item["pcba"]
                 lines.append(
                     f"**PCBA Assembly (`{item['name']}`)**: `{pcba['status']}` — "
-                    f"{pcba['total_components']} components ({pcba['unique_bom_lines']} BOM lines, `{pcba['assembly_sides']}`)"
+                    f"{pcba['total_components']} components ({pcba['unique_bom_lines']} BOM lines, "
+                    f"`{pcba['assembly_sides']}`, {pcba['basic_part_count']} Basic / "
+                    f"{pcba['extended_part_count']} Extended = +${pcba['estimated_extended_feeder_fee_usd']:.2f} feeder fee)"
                 )
+                lines.append("")
+
+    if payload.get("schematic_results"):
+        lines.extend(
+            [
+                "## Schematic ERC Summary",
+                "",
+                "| Schematic | Status | Sheets | Blockers | Warnings | Top Categories |",
+                "| :--- | :---: | ---: | ---: | ---: | :--- |",
+            ]
+        )
+        for item in payload["schematic_results"]:
+            erc = item["erc"]
+            st = "✅ PASS" if erc["status"] == "PASSED" else "❌ FAIL"
+            cats = ", ".join(
+                f"{k} ({v})" for k, v in list(erc["category_breakdown"].items())[:4]
+            ) or "none"
+            lines.append(
+                f"| `{item['name']}` | {st} | {erc['sheets_checked']} | "
+                f"{erc['summary']['BLOCKER']} | {erc['summary']['WARNING']} | {cats} |"
+            )
+        lines.append("")
+        for item in payload["schematic_results"]:
+            erc = item["erc"]
+            blockers = [v for v in erc["violations"] if v["severity"] == "BLOCKER"]
+            if blockers:
+                lines.append(f"### Top ERC Blockers — `{item['name']}`")
+                lines.append("")
+                for v in blockers[:8]:
+                    lines.append(f"- **{v['id']}** (`{v['category']}`) on `{v['component_or_net']}`: {v['fix_instruction']}")
                 lines.append("")
 
     if payload["mechanical_results"]:
@@ -159,8 +197,9 @@ def run_ci_scan(
     if not target_path.exists():
         raise FileNotFoundError(f"CI scan target not found: {target_path}")
 
-    pcbs, mechs = _discover_files(target_path)
+    pcbs, schs, mechs = _discover_files(target_path)
     pcb_results: list[dict[str, Any]] = []
+    sch_results: list[dict[str, Any]] = []
     mech_results: list[dict[str, Any]] = []
 
     total_blockers = 0
@@ -205,6 +244,18 @@ def run_ci_scan(
 
         pcb_results.append(entry)
 
+    for sch in schs:
+        erc = validate_schematic_erc(sch, include_warnings=include_warnings)
+        total_blockers += erc.summary.BLOCKER
+        total_warnings += erc.summary.WARNING
+        sch_results.append(
+            {
+                "name": sch.name,
+                "path": str(sch),
+                "erc": erc.model_dump(),
+            }
+        )
+
     # Pair mechanical enclosures with the PCB if there is exactly 1 PCB in target scope
     paired_pcb = pcbs[0] if len(pcbs) == 1 else None
     for cad in mechs:
@@ -227,6 +278,7 @@ def run_ci_scan(
         "total_surcharges": total_surcharges,
         "total_warnings": total_warnings,
         "pcb_results": pcb_results,
+        "schematic_results": sch_results,
         "mechanical_results": mech_results,
     }
 

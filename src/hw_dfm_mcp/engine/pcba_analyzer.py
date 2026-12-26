@@ -17,6 +17,7 @@ from hw_dfm_mcp.engine.kicad_runner import (
     supports_cli_flag,
 )
 from hw_dfm_mcp.engine.sexpr import ComponentRecord, extract_components, inspect_pcb
+from hw_dfm_mcp.pricing.jlcpcb_parts import classify_jlcpcb_part
 from hw_dfm_mcp.schemas import BOMLineItem, DFMSummary, PCBAFinding, PCBAReport
 
 
@@ -132,7 +133,16 @@ def _write_bom_csv(bom_items: list[BOMLineItem], bom_csv_path: Path) -> None:
     with bom_csv_path.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(
             f,
-            fieldnames=["Comment", "Designator", "Footprint", "LCSC Part #", "Quantity", "Mount Type"],
+            fieldnames=[
+                "Comment",
+                "Designator",
+                "Footprint",
+                "LCSC Part #",
+                "Quantity",
+                "Mount Type",
+                "JLCPCB Tier",
+                "Suggested Basic Part",
+            ],
         )
         writer.writeheader()
         for item in bom_items:
@@ -144,6 +154,8 @@ def _write_bom_csv(bom_items: list[BOMLineItem], bom_csv_path: Path) -> None:
                     "LCSC Part #": item.part_number or "",
                     "Quantity": item.quantity,
                     "Mount Type": item.mount_type,
+                    "JLCPCB Tier": item.jlcpcb_tier,
+                    "Suggested Basic Part": item.suggested_basic_part or "",
                 }
             )
 
@@ -191,6 +203,13 @@ def analyze_pcba_assembly(
         designators = sorted(c.reference for c in group)
         mtypes = {c.mount_type for c in group}
         mtype = next(iter(mtypes)) if len(mtypes) == 1 else "mixed"
+        cls = classify_jlcpcb_part(
+            part_number=part_num or None,
+            comment=val,
+            footprint=fp,
+            designators=designators,
+            mount_type=mtype,
+        )
         bom_items.append(
             BOMLineItem(
                 comment=val,
@@ -199,8 +218,16 @@ def analyze_pcba_assembly(
                 footprint=fp,
                 part_number=part_num or None,
                 mount_type=mtype,  # type: ignore[arg-type]
+                jlcpcb_tier=cls.tier,
+                feeder_fee_usd=cls.feeder_fee_usd,
+                suggested_basic_part=cls.suggested_basic_part,
             )
         )
+
+    basic_part_count = sum(1 for b in bom_items if b.jlcpcb_tier == "BASIC")
+    extended_lines = [b for b in bom_items if b.jlcpcb_tier == "EXTENDED"]
+    extended_part_count = len(extended_lines)
+    estimated_extended_fee = round(sum(b.feeder_fee_usd for b in extended_lines), 2)
 
     findings: list[PCBAFinding] = []
 
@@ -340,6 +367,38 @@ def analyze_pcba_assembly(
             )
         )
 
+    # 7. JLCPCB Extended SMT feeder setup surcharge ($3.00 per unique Extended part)
+    if extended_lines:
+        ext_sample = ", ".join(f"{b.designators[0]}({b.comment})" for b in extended_lines[:6])
+        swappable = [b for b in extended_lines if b.suggested_basic_part]
+        if swappable:
+            swap_hints = "; ".join(
+                f"{b.designators[0]} -> {b.suggested_basic_part}" for b in swappable[:4]
+            )
+            fix_msg = (
+                f"Replace Extended SMT part(s) with drop-in JLCPCB Basic library equivalents to save "
+                f"${len(swappable) * 3.0:.2f} in feeder fees: {swap_hints}."
+            )
+        else:
+            fix_msg = (
+                "Consolidate unique Extended SMT component values where possible or verify JLCPCB Basic "
+                "library equivalents to reduce $3.00/part feeder setup fees."
+            )
+        findings.append(
+            PCBAFinding(
+                id="PENDING",
+                severity="COST_SURCHARGE",
+                code="EXTENDED_PART_FEEDER_FEE",
+                component=f"{extended_part_count} unique Extended SMT part(s): {ext_sample}",
+                issue=(
+                    f"{extended_part_count} unique SMT BOM line(s) are classified as JLCPCB Extended parts "
+                    f"({basic_part_count} Basic, {extended_part_count} Extended)."
+                ),
+                fix_instruction=fix_msg,
+                cost_impact=f"JLCPCB charges $3.00/part Extended feeder loading fee (~+${estimated_extended_fee:.2f} USD).",
+            )
+        )
+
     # Sort & assign deterministic IDs
     sev_order = {"BLOCKER": 0, "COST_SURCHARGE": 1, "WARNING": 2}
     findings.sort(key=lambda f: (sev_order[f.severity], f.code, f.component))
@@ -381,6 +440,9 @@ def analyze_pcba_assembly(
         top_side_smd_count=len(top_smd),
         bottom_side_smd_count=len(bot_smd),
         assembly_sides=assembly_sides,  # type: ignore[arg-type]
+        basic_part_count=basic_part_count,
+        extended_part_count=extended_part_count,
+        estimated_extended_feeder_fee_usd=estimated_extended_fee,
         summary=DFMSummary(
             BLOCKER=blockers,
             WARNING=warnings,
